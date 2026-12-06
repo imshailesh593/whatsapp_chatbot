@@ -65,8 +65,8 @@ export async function waWebVersion(): Promise<[number, number, number] | undefin
   if (forced.length === 3 && forced.every((n) => Number.isInteger(n) && n > 0)) return forced as [number, number, number];
   if (waVersionCache && Date.now() - waVersionCache.at < 6 * 3600_000) return waVersionCache.v;
   try {
-    const res = await fetch('https://web.whatsapp.com/sw.js', { signal: AbortSignal.timeout(8000), headers: { 'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36' } });
-    const rev = Number(/client_revision\?"\s*:\s*(\d{9,12})/.exec(await res.text())?.[1]);
+    const res = await fetch('https://web.whatsapp.com/sw.js', { signal: AbortSignal.timeout(8000) }); // no custom headers: WhatsApp answers 400 to a browser-style user agent
+    const rev = Number(/client_revision\\?"\s*:\s*(\d{9,12})/.exec(await res.text())?.[1]);
     if (res.ok && rev > 1_000_000_000) {
       waVersionCache = { v: [2, 3000, rev], at: Date.now() };
       return waVersionCache.v;
