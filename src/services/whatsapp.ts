@@ -54,6 +54,29 @@ function phoneKey(key: any): string {
   return userPart(pn ?? key.remoteJid);
 }
 
+/**
+ * The WhatsApp Web version this client announces. WhatsApp refuses (code 405) versions that are too old, and Baileys'
+ * own "latest version" lookup now fails (the file it reads on GitHub moved), leaving an old built-in version. So the
+ * current revision is read from WhatsApp Web itself, kept for 6 hours, with WA_VERSION="2,3000,<revision>" as an override.
+ */
+let waVersionCache: { v: [number, number, number]; at: number } | null = null;
+export async function waWebVersion(): Promise<[number, number, number] | undefined> {
+  const forced = (process.env.WA_VERSION || '').split(',').map((n) => Number(n.trim()));
+  if (forced.length === 3 && forced.every((n) => Number.isInteger(n) && n > 0)) return forced as [number, number, number];
+  if (waVersionCache && Date.now() - waVersionCache.at < 6 * 3600_000) return waVersionCache.v;
+  try {
+    const res = await fetch('https://web.whatsapp.com/sw.js', { signal: AbortSignal.timeout(8000), headers: { 'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36' } });
+    const rev = Number(/client_revision\?"\s*:\s*(\d{9,12})/.exec(await res.text())?.[1]);
+    if (res.ok && rev > 1_000_000_000) {
+      waVersionCache = { v: [2, 3000, rev], at: Date.now() };
+      return waVersionCache.v;
+    }
+  } catch {
+    // fall through to the library's own lookup
+  }
+  return waVersionCache?.v;
+}
+
 const authBase = () => path.resolve(process.env.WA_SESSION_PATH || '.wa_auth');
 
 /** Before multi-workspace support the session files lived directly in the base folder: move them under the default workspace. */
@@ -353,11 +376,12 @@ export class WaConnection {
     const baileys = await dynamicImport('@whiskeysockets/baileys');
     const makeWASocket = typeof baileys.default === 'function' ? baileys.default : baileys.makeWASocket;
     const { state, saveCreds } = await baileys.useMultiFileAuthState(this.authDir);
-    const latest = await baileys.fetchLatestBaileysVersion().catch(() => ({ version: undefined }));
+    const version = (await waWebVersion()) ?? (await baileys.fetchLatestBaileysVersion().catch(() => ({ version: undefined }))).version;
+    console.log(`[wa ${this.workspaceId.slice(0, 8)}] connecting as WhatsApp Web ${version ? version.join('.') : 'default'}`);
 
     const sock = makeWASocket({
       auth: state,
-      version: latest.version,
+      version,
       logger: pino({ level: 'silent' }),
       browser: baileys.Browsers.ubuntu('Lead Bot'),
       markOnlineOnConnect: false,
@@ -411,7 +435,8 @@ export class WaConnection {
           this.status = 'off';
           return;
         }
-        const delay = Math.min(30_000, 2000 * ++this.attempt);
+        // short pauses at first, then up to 5 minutes: a refusal that lasts must not be retried every 30 seconds all night
+        const delay = Math.min(300_000, this.attempt < 15 ? 2000 * ++this.attempt : 60_000 * Math.min(5, ++this.attempt - 14));
         setTimeout(() => this.open().catch((e) => console.error('reconnect failed:', e)), delay);
       }
     });
