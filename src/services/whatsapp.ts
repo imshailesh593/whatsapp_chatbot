@@ -57,17 +57,18 @@ function phoneKey(key: any): string {
 /**
  * The WhatsApp Web version this client announces. WhatsApp refuses (code 405) versions that are too old, and Baileys'
  * own "latest version" lookup now fails (the file it reads on GitHub moved), leaving an old built-in version. So the
- * current revision is read from WhatsApp Web itself, kept for 6 hours, with WA_VERSION="2,3000,<revision>" as an override.
+ * current revision is read from WhatsApp Web itself, kept for an hour (and dropped at once when WhatsApp refuses with 405), with WA_VERSION="2,3000,<revision>" as an override.
  */
 let waVersionCache: { v: [number, number, number]; at: number } | null = null;
 export async function waWebVersion(): Promise<[number, number, number] | undefined> {
   const forced = (process.env.WA_VERSION || '').split(',').map((n) => Number(n.trim()));
   if (forced.length === 3 && forced.every((n) => Number.isInteger(n) && n > 0)) return forced as [number, number, number];
-  if (waVersionCache && Date.now() - waVersionCache.at < 6 * 3600_000) return waVersionCache.v;
+  if (waVersionCache && Date.now() - waVersionCache.at < 3600_000) return waVersionCache.v;
   try {
     const res = await fetch('https://web.whatsapp.com/sw.js', { signal: AbortSignal.timeout(8000) }); // no custom headers: WhatsApp answers 400 to a browser-style user agent
     const rev = Number(/client_revision\\?"\s*:\s*(\d{9,12})/.exec(await res.text())?.[1]);
     if (res.ok && rev > 1_000_000_000) {
+      if (waVersionCache && waVersionCache.v[2] !== rev) console.log(`[wa] WhatsApp Web version changed: ${waVersionCache.v.join('.')} -> 2.3000.${rev}`);
       waVersionCache = { v: [2, 3000, rev], at: Date.now() };
       return waVersionCache.v;
     }
@@ -426,6 +427,7 @@ export class WaConnection {
         this.status = 'disconnected';
         this.qr = null;
         const code = lastDisconnect?.error?.output?.statusCode;
+        if (code === 405) waVersionCache = null; // refused: the version may be out of date, so look it up again for the next try
         const loggedOut = code === baileys.DisconnectReason.loggedOut;
         console.error(`[wa ${this.workspaceId.slice(0, 8)}] closed (code ${code ?? 'n/a'})${loggedOut ? ': logged out from the phone' : ', reconnecting'}`);
         if (loggedOut) {
