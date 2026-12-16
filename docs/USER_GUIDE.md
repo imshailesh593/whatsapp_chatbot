@@ -127,7 +127,7 @@ Where a lead came from is shown as its **source** when they used a tagged chat l
 
 To reply yourself:
 1. Open the customer's chat.
-2. Press the **Bot Active** button to pause the bot **for that chat only**.
+2. Press **Take over** to stop the bot **for that chat only**. The chat is marked read, and your team sees who took it.
 3. Type in the box and send. Your message goes out through your linked WhatsApp number.
 4. When you are done, press the button again to hand the chat back to the bot.
 
@@ -144,9 +144,18 @@ If a customer writes something like "can I talk to a real person?", "connect me 
 1. **Stops replying** in that chat.
 2. Tells the customer a person will reply shortly.
 3. Sends **you** a short AI briefing (who they are, what they want, what to do next) by WhatsApp and email, whichever you set up in [section 9](#9-lead-alerts).
-4. Marks the chat **Needs a person** in the CRM and shows the briefing in the lead and in the inbox.
+4. Puts the chat in the Inbox under **Waiting**, longest wait first, with the briefing. Its messages stay **unread** (no blue ticks for the customer) even if you look into the chat.
 
-You then reply from your phone or the inbox. To give the chat back to the bot, press the bot button (or send `!resume`).
+Press **Take over** in the inbox, then reply there, or simply reply from your phone. To give the chat back to the bot, press **Turn bot on** (or send `!resume`). The bot answers again from the customer's next message.
+
+### When the bot replies
+
+In **Settings → Business & bot → When the bot replies** you choose:
+
+- **Wait before replying**: right away, or up to 1 hour. Several messages sent during the wait get one answer.
+- **Reply at**: any time, only during your working hours, or only outside them (your team replies in the day, the bot at night). Messages that arrive while the bot is off wait unread and are answered when its hours begin.
+
+If your team takes over or replies from the phone first, the bot says nothing. A request for a person and `STOP` never wait.
 
 You can change the message the customer sees, or switch the feature off, in **Settings → Talk to a person**. The briefing counts as one AI answer against your plan.
 
@@ -378,7 +387,7 @@ Your plan limits the number of team members.
 | The AI gives a vague or wrong answer | Add the missing fact to **Facts the AI may use**. It will not guess |
 | No alert arrived | Check the number format (country code, digits only), that WhatsApp is connected, and run **Send a test alert** |
 | Alert email missing | Email may not be switched on for your service. WhatsApp alerts still work |
-| A chat is silent | The bot is paused for that chat (human takeover or hand-off). Press the bot button to resume |
+| A chat is silent | The bot is paused for that chat (human takeover or hand-off). Press **Turn bot on** to resume |
 | Broadcast not sending | Outside 9:00 to 20:00 your time zone, daily cap reached, plan allowance used, or the audience is empty |
 | Cannot book appointments | Calendar not connected, no free times in your working hours, or the customer has not finished the questions |
 | "Google sign-in is not set up" | Ask the service operator to add the Google keys |

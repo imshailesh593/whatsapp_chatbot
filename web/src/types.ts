@@ -26,6 +26,12 @@ export interface Contact {
   botActive: boolean;
   handoffAt: string | null;
   handoffSummary: string;
+  /** Asked for a person and nobody has taken the chat yet */
+  waiting: boolean;
+  takenOverAt: string | null;
+  takenOverBy: string;
+  /** The bot answers from this time on (reply delay or reply hours) */
+  replyDueAt: string | null;
   answers: Record<string, string>;
   notes: string | null;
   hasLead: boolean;
@@ -74,6 +80,12 @@ export interface Workspace {
   handoffEnabled: boolean;
   handoffMessage: string;
   languageStep: boolean;
+  replyDelaySec: number;
+  replyHoursMode: 'always' | 'during' | 'outside';
+  /** 0 is Sunday */
+  workDays: number[];
+  workStart: string;
+  workEnd: string;
   languageWelcome: string;
   followUpsEnabled: boolean;
   aiConversation: boolean;

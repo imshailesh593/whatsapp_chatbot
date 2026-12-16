@@ -37,7 +37,7 @@ export async function buildFeed(now = new Date()) {
   const week = new Date(now.getTime() - 7 * DAY);
 
   const [handoffs, pastDue, active, signups, payments, handoffEvents] = await Promise.all([
-    prisma.session.count({ where: { workspaceId: DEFAULT_WORKSPACE_ID, isAgentPaused: true, handoffAt: { gte: threeDays } } }),
+    prisma.session.count({ where: { workspaceId: DEFAULT_WORKSPACE_ID, isAgentPaused: true, takenOverAt: null, handoffAt: { gte: threeDays } } }),
     prisma.workspace.count({ where: { planStatus: 'past_due', NOT: { plan: 'internal' } } }),
     prisma.workspace.findMany({ where: { planStatus: 'active', botEnabled: true, NOT: { id: DEFAULT_WORKSPACE_ID } }, select: { id: true } }),
     prisma.workspace.findMany({ where: { createdAt: { gte: week }, NOT: { id: DEFAULT_WORKSPACE_ID } }, select: { id: true, businessName: true, createdAt: true }, orderBy: { createdAt: 'desc' }, take: 50 }),

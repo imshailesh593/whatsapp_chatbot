@@ -1,7 +1,8 @@
 import crypto from 'crypto';
 import { prisma } from '../lib/prisma';
 import { decryptToken, encryptToken } from './calendar';
-import { logMessage, sendTextMessage, setSocialSender } from './transport';
+import { logMessage, setSocialSender } from './transport';
+import { answerMedia, holdReply } from './replyTiming';
 import { handleIncomingMessage } from './engine';
 import { loadConfig } from './botConfig';
 import { accessState } from '../plans';
@@ -234,6 +235,13 @@ async function profileName(conn: { workspaceId: string; tokenEnc: string }, m: I
   }
 }
 
+async function takeMessage(workspaceId: string, key: string, name: string | undefined, text: string, mid: string): Promise<void> {
+  const receivedAt = new Date();
+  await logMessage(workspaceId, key, 'INBOUND', text, mid);
+  if (await holdReply(workspaceId, key, name, text, receivedAt)) return;
+  await handleIncomingMessage(workspaceId, key, name, text, mid, true);
+}
+
 /** Hands every customer message in a webhook to the conversation engine. Returns how many it took. */
 export async function processWebhook(body: unknown): Promise<number> {
   let taken = 0;
@@ -243,13 +251,15 @@ export async function processWebhook(body: unknown): Promise<number> {
     if (!conn) continue;
     const key = socialKey(m.channel, m.accountId, m.senderId);
     if (m.media) {
-      await sendTextMessage(conn.workspaceId, key, 'Sorry, I can only read text messages right now. Please type your reply. 🙏').catch(() => undefined);
+      // the team sees that something was sent; the bot asks for text only where it may answer
+      await logMessage(conn.workspaceId, key, 'INBOUND', '📎 Attachment (open it in the Instagram or Messenger app)', m.mid, { attachment: true });
+      void answerMedia(conn.workspaceId, key).catch((err) => console.error(`[meta ${conn.workspaceId.slice(0, 8)}] could not answer an attachment:`, (err as Error).message));
       continue;
     }
     const name = await profileName(conn, m, key);
     taken++;
     // not awaited: Meta wants our answer within seconds, the reply (and the AI) can take longer
-    void handleIncomingMessage(conn.workspaceId, key, name ?? undefined, m.text, m.mid).catch((err) => console.error(`[meta ${conn.workspaceId.slice(0, 8)}] could not handle a message:`, (err as Error).message));
+    void takeMessage(conn.workspaceId, key, name ?? undefined, m.text, m.mid).catch((err) => console.error(`[meta ${conn.workspaceId.slice(0, 8)}] could not handle a message:`, (err as Error).message));
   }
   for (const c of parseComments(body)) {
     const conn = await findConnection(c);

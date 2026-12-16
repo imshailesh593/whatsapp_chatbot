@@ -90,6 +90,7 @@ One Node process hosts everything: HTTP server, the WhatsApp sessions, the conve
 | Broadcast | 4 s | Send the next due broadcast message (8–20 s pacing, 9:00–20:00 window, daily cap 150) |
 | Webhook delivery | frequent | Deliver queued outgoing webhooks with retries |
 | Follow-ups | 60 s | Alert owners when a lead's follow-up date is due |
+| Reply timing | 3 s | Answer chats held back by a reply delay or reply hours, at most 2 per business at a time (`replyTiming.ts`; the wait is stored in `Session.replyDueAt` / `replySince`, so a restart loses nothing) |
 | Customer follow-ups | 60 s | For businesses that switch it on: nudge customers who went quiet, 24 and 72 hours after their last message (see 5.9) |
 | Appointment reminders | 60 s | Remind customers before a booking; expire stale slot offers |
 | Renewals | 1 h | Payment-link renewal reminders (only in Razorpay link mode) |
@@ -124,7 +125,7 @@ erDiagram
 |---|---|
 | `Workspace` | The business: profile, bot on/off, plan, plan status, current period end, billing provider and subscription id, hand-off settings, referral code and referrer, payout details |
 | `Service`, `Question` | The bot's menu (up to 9 services) and questions (up to 12 each) |
-| `Session` | One conversation per customer phone: stage, answers, pause flags, hand-off time and AI briefing, pending slot offer |
+| `Session` | One conversation per customer phone: stage, answers, pause flags, hand-off time and AI briefing, who took over and when (a hand-off without `takenOverAt` is waiting), held reply, pending slot offer |
 | `Lead` | A completed qualification: answers, stage, owner, tags, notes, follow-up date, source campaign |
 | `LeadEvent` | Timeline (created, stage change, hand-off, booked...) |
 | `AdminUser` | Staff logins with role `owner`, `admin`, `agent`; `isSuperAdmin` marks platform operators |
@@ -236,7 +237,7 @@ Events (new lead, stage change...) are stored and delivered to each configured w
 - **Message editor.** `services/messageEditor.ts` (routes `/admin/api/messages*`, owners and admins) lets one saved text be changed with Gemini's help. Nothing is stored without Save; changed links and numbers need confirmation, `[if]` tags must stay, and each save is kept in `saas_message_revisions` for undo.
 - **Message photos.** Stored in `saas_message_photos` (not in the chat-attachment folder, which is swept after 90 days); `saas_workspaces.message_photos` maps a message id to `photoId:part`. While a reply is built the photo is a `[photo:id]` tag (`lib/photoTag.ts`); `transport.ts` removes it and sends the photo with that text as its caption. If the photo cannot be sent, the text still goes out.
 - **Bursts are answered once.** In `services/whatsapp.ts` each incoming message is logged at once (so redeliveries are recognised) and held by `MessageBurst` (`lib/burst.ts`) for `WA_DEBOUNCE_MS` (default 2500 ms, never more than 8 s in all). "hi", "hello", "anyone there?" sent one after another reach the engine as one message. `WA_DEBOUNCE_MS=0` answers each message straight away.
-- **Typing like a person.** Messages are marked read, then "typing…" is shown for about 22 ms a character (1 to 5 seconds) before the reply is sent. `WA_TYPING=0` switches the pause off.
+- **Typing like a person.** A message is marked read only when the bot answers it or a person opens a chat they took over (`markSeen`), never on arrival; then "typing…" is shown for about 22 ms a character (1 to 5 seconds) before the reply is sent. `WA_TYPING=0` switches the pause off.
 - **Tone.** Bot copy (greeting, menu, questions, closings, hand-off, reminders) is short, plain text with "1." numbering and no decorative emoji. The AI is told to write like a friendly person texting (one to three short sentences, no markdown), and it sees the last few messages of the chat so follow-ups make sense. Owners' closing messages are sent as one message; a `---` line is only a paragraph break.
 - **Honesty about being a bot.** The bot never announces that it is automated, but it never claims to be a person either. When a customer asks ("are you a bot?", "is this a real person?", "bot ho kya?"), `askedIfBot` answers: it is the business's virtual assistant, not a person, and it offers to bring in someone from the team (if hand-off is on). That question is not treated as a hand-off request; "I want to talk to a real person" still is.
 

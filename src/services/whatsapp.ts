@@ -3,10 +3,11 @@ import path from 'path';
 import pino from 'pino';
 import qrcodeTerminal from 'qrcode-terminal';
 import { handleIncomingMessage } from './engine';
-import { logMessage, setTransport, sendTextMessage, type OutgoingMedia } from './transport';
+import { logMessage, setTransport, type OutgoingMedia } from './transport';
 import { MessageBurst } from '../lib/burst';
 import { saveMedia, type StoredMedia } from './mediaStore';
-import { UNSUPPORTED_MEDIA_MESSAGE } from './botConfig';
+import { botBackOnData, takeOverData } from './handoff';
+import { answerMedia, holdReply } from './replyTiming';
 import os from 'os';
 import { prisma } from '../lib/prisma';
 import { getSetting } from './settings';
@@ -119,6 +120,8 @@ export class WaConnection {
   private readonly jids = new Map<string, string>();
   private readonly chains = new Map<string, Promise<void>>();
   private readonly seen = new Set<string>();
+  /** Messages not yet shown as read to the customer, per chat */
+  private readonly unseen = new Map<string, any[]>();
   /** Messages a customer sent in quick succession are held for a moment and answered with ONE reply (WA_DEBOUNCE_MS=0 answers each at once) */
   private readonly burst = new MessageBurst(
     (key, items) => {
@@ -135,6 +138,7 @@ export class WaConnection {
     setTransport(workspaceId, {
       sendText: (to, text) => this.sendText(to, text),
       sendMedia: (to, media) => this.sendMedia(to, media),
+      markSeen: (to) => this.markSeen(to),
       ready: () => this.status === 'ready'
     });
   }
@@ -253,7 +257,7 @@ export class WaConnection {
         return;
       }
       const paused = cmd === '!pause';
-      const r = await prisma.session.updateMany({ where: { workspaceId: wsId, phoneNumber: key }, data: paused ? { isAgentPaused: true } : { isAgentPaused: false, handoffAt: null, handoffSummary: '' } });
+      const r = await prisma.session.updateMany({ where: { workspaceId: wsId, phoneNumber: key }, data: paused ? takeOverData('phone') : botBackOnData() });
       console.log(`[Takeover] ${wsId}/${key} ${paused ? 'paused' : 'resumed'} (${r.count} session)`);
       return;
     }
@@ -268,11 +272,9 @@ export class WaConnection {
     this.jids.set(key, jid);
     const name: string | undefined = m.pushName || undefined;
     console.log(`[wa ${wsId.slice(0, 8)}] incoming from ${jid} -> ${key}`);
-    try {
-      await this.sock?.readMessages([m.key]);
-    } catch {
-      // blue ticks are cosmetic
-    }
+    // No blue ticks yet: they follow when the bot answers or a person opens the chat (markSeen)
+    this.unseen.set(key, [...(this.unseen.get(key) ?? []), m.key].slice(-100));
+    if (this.unseen.size > 5000) this.unseen.delete(this.unseen.keys().next().value as string);
 
     const isMedia = MEDIA_KEYS.some((k) => unwrap(m.message)?.[k]);
 
@@ -288,17 +290,26 @@ export class WaConnection {
           const label = MEDIA_KEYS.map((k) => (unwrap(m.message)?.[k] ? MEDIA_LABEL[k] : '')).find(Boolean);
           if (label) {
             const media = await this.fetchMedia(m);
-            await logMessage(wsId, key, 'INBOUND', media?.caption ? `${label}\n${media.caption}` : label, id, media ? { media } : undefined);
+            await logMessage(wsId, key, 'INBOUND', media?.caption ? `${label}\n${media.caption}` : label, id, media ? { media } : { attachment: true });
           }
-          const s = await prisma.session.findUnique({ where: { workspaceId_phoneNumber: { workspaceId: wsId, phoneNumber: key } } });
-          if (!s?.isAgentPaused) await sendTextMessage(wsId, key, UNSUPPORTED_MEDIA_MESSAGE);
+          await answerMedia(wsId, key);
         }
         return;
       }
       // Stored at once (so a redelivery is recognised and the inbox is complete), answered after a short pause
+      const receivedAt = new Date();
       await logMessage(wsId, key, 'INBOUND', text, id);
+      // A reply delay or reply hours: the answer is scheduled in the database instead
+      if (await holdReply(wsId, key, name, text, receivedAt)) return;
       this.burst.add(key, { text, id, name });
     });
+  }
+
+  private async markSeen(to: string): Promise<void> {
+    const keys = this.unseen.get(to);
+    if (!keys?.length || !this.sock || this.status !== 'ready') return;
+    this.unseen.delete(to);
+    await this.sock.readMessages(keys);
   }
 
   private async sendMedia(to: string, media: OutgoingMedia): Promise<void> {
@@ -361,11 +372,13 @@ export class WaConnection {
     try {
       const dup = await prisma.webhookLog.findFirst({ where: { workspaceId: wsId, payload: { path: ['wamid'], equals: id } }, select: { id: true } });
       if (dup) return;
-      const sess = await prisma.session.findUnique({ where: { workspaceId_phoneNumber: { workspaceId: wsId, phoneNumber: key } }, select: { id: true } });
+      const sess = await prisma.session.findUnique({ where: { workspaceId_phoneNumber: { workspaceId: wsId, phoneNumber: key } }, select: { id: true, isAgentPaused: true, takenOverAt: true } });
       if (!sess) return; // not one of our chats
       const media = text ? null : await this.fetchMedia(m);
       await logMessage(wsId, key, 'OUTBOUND', media?.caption ? `${body}\n${media.caption}` : body, id, media ? { media } : undefined);
-      await prisma.session.update({ where: { id: sess.id }, data: { readAt: new Date() } }); // replying from the phone counts as having read it
+      await prisma.session.update({ where: { id: sess.id }, data: { readAt: new Date(), replyDueAt: null, replySince: null, ...(sess.isAgentPaused && !sess.takenOverAt ? { takenOverAt: new Date(), takenOverBy: 'phone' } : {}) } });
+      // replying from the phone counts as having read it, answers a waiting hand-off and replaces an answer the bot was holding
+      this.unseen.delete(key);
     } catch (err) {
       console.error('[wa] could not record a phone-sent message:', (err as Error).message);
     }

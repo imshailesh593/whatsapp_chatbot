@@ -80,12 +80,17 @@ export function plainSummary(name: string | null, answers: Record<string, string
   return lines.join('\n') || `${name || 'The customer'} asked to talk to a person.`;
 }
 
+/** A person handles this chat from now on: the bot is off and nothing is held back for it any more. */
+export const takeOverData = (by: string) => ({ isAgentPaused: true, takenOverAt: new Date(), takenOverBy: by.slice(0, 254), replyDueAt: null, replySince: null });
+/** The bot answers this chat again. */
+export const botBackOnData = () => ({ isAgentPaused: false, handoffAt: null, handoffSummary: '', takenOverAt: null, takenOverBy: '' });
+
 /**
  * The customer asked for a person. Pauses the bot for that chat, tells the customer, then (in the background)
  * writes a short briefing and alerts the team. Returns the reply to send.
  */
 export async function startHandoff(cfg: BotConfig, workspaceId: string, phone: string, sessionId: string, opts: { capturing: boolean }): Promise<string> {
-  await prisma.session.update({ where: { id: sessionId }, data: { isAgentPaused: true, handoffAt: new Date(), handoffSummary: '', slotOffer: Prisma.DbNull } });
+  await prisma.session.update({ where: { id: sessionId }, data: { isAgentPaused: true, handoffAt: new Date(), handoffSummary: '', takenOverAt: null, takenOverBy: '', replyDueAt: null, replySince: null, slotOffer: Prisma.DbNull } });
   if (!opts.capturing) void briefTeam(cfg, workspaceId, phone, sessionId);
   return cfg.ws.handoffMessage.trim() || defaultHandoffMessage();
 }
@@ -106,7 +111,7 @@ async function briefTeam(cfg: BotConfig, workspaceId: string, phone: string, ses
     await deliverAlert(
       workspaceId,
       `🙋 ${who} wants to talk to a person`,
-      `${summary}\n\nThe bot is paused for this chat. Reply to them on WhatsApp, then switch the bot back on in the dashboard when you are done.${link ? `\nOpen: ${link}/admin/` : ''}`
+      `${summary}\n\nThe bot is paused for this chat and their messages stay unread. Press "Take over" in the dashboard Inbox (or reply on WhatsApp), then turn the bot back on when you are done.${link ? `\nOpen: ${link}/admin/` : ''}`
     );
   } catch (err) {
     console.error('[handoff] could not brief the team:', (err as Error).message);

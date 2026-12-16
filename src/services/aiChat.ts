@@ -164,6 +164,8 @@ export async function handleAiTurn(a: AiTurnArgs): Promise<boolean> {
     if (before[before.length - 1]?.text !== HICCUP_MESSAGE) await out(HICCUP_MESSAGE);
     return true;
   }
+  // Writing the answer takes a few seconds: when a person took over meanwhile, the bot keeps it to itself
+  if ((await prisma.session.findUnique({ where: key, select: { isAgentPaused: true } }))?.isAgentPaused) return true;
   if (turn.removed.length) console.warn(`[ai ${workspaceId.slice(0, 8)}] reply cleaned: ${turn.removed.join('; ')}`);
 
   const customerCorpus = [...before.filter((t) => t.who === 'Customer').map((t) => t.text), ...latest].join('\n');

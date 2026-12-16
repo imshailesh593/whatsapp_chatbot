@@ -32,10 +32,11 @@ export default function Inbox({ contacts, waReady, onChanged, initialPhone }: Pr
   const [notes, setNotes] = useState('');
   const [error, setError] = useState('');
   const [sending, setSending] = useState(false);
+  const [switching, setSwitching] = useState(false);
   const [saved, setSaved] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState<'all' | 'person' | 'bot'>('all');
+  const [filter, setFilter] = useState<'all' | 'waiting' | 'person' | 'bot'>('all');
   const [info, setInfo] = useState(false);
   const [canned, setCanned] = useState(false);
   const [file, setFile] = useState<File | null>(null);
@@ -75,13 +76,13 @@ export default function Inbox({ contacts, waReady, onChanged, initialPhone }: Pr
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
   }, [messages.length, phone]);
 
-  // opening a chat (or a customer writing while it is open) marks it as read for the team
+  // opening a chat (or a customer writing while it is open) marks it as read for the team; a chat waiting for a person stays unread until someone takes over
   const unreadHere = active?.unread ?? 0;
   useEffect(() => {
-    if (!active || unreadHere === 0) return;
+    if (!active || active.waiting || unreadHere === 0) return;
     api.markRead(active.phone).then(() => onChanged({ ...active, unread: 0 })).catch(() => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phone, unreadHere]);
+  }, [phone, unreadHere, active?.waiting]);
 
   // a photo or video growing the thread while the reader is at the bottom keeps the bottom in view
   const keepBottom = () => { const el = scroller.current; if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 700) el.scrollTo({ top: el.scrollHeight }); };
@@ -90,12 +91,15 @@ export default function Inbox({ contacts, waReady, onChanged, initialPhone }: Pr
     return <div className="bg-card border border-line rounded-2xl p-10 text-center text-muted text-sm">No conversations yet.</div>;
   }
 
-  async function toggleBot() {
+  async function setPaused(paused: boolean) {
     setError('');
+    setSwitching(true);
     try {
-      onChanged(await api.patch(active!.phone, { paused: active!.botActive }));
+      onChanged(await api.patch(active!.phone, { paused }));
     } catch (err) {
       setError((err as Error).message);
+    } finally {
+      setSwitching(false);
     }
   }
 
@@ -145,11 +149,15 @@ export default function Inbox({ contacts, waReady, onChanged, initialPhone }: Pr
     }
   }
 
-  const canReply = !!active && !active.botActive && waReady;
+  const canReply = !!active && !active.botActive && !active.waiting && waReady;
   const svc = active?.service ? serviceStyle(active.service, active.serviceTitle) : null;
 
   const q = query.trim().toLowerCase();
-  const shown = list.filter((c) => (filter === 'all' || (filter === 'person' ? !c.botActive : c.botActive)) && (!q || (c.name || '').toLowerCase().includes(q) || c.phone.includes(q.replace(/\D/g, '') || '\u0000') || (c.name === null && 'unknown'.includes(q))));
+  const waitingCount = list.filter((c) => c.waiting).length;
+  const inFilter = (c: Contact) => filter === 'all' || (filter === 'waiting' ? c.waiting : filter === 'person' ? !c.botActive && !c.waiting : c.botActive);
+  const matches = list.filter((c) => inFilter(c) && (!q || (c.name || '').toLowerCase().includes(q) || c.phone.includes(q.replace(/\D/g, '') || '\u0000') || (c.name === null && 'unknown'.includes(q))));
+  // the queue is first come, first served
+  const shown = filter === 'waiting' ? [...matches].sort((a, b) => (a.handoffAt ?? '').localeCompare(b.handoffAt ?? '')) : matches;
   const hue = (t: string) => { let h = 0; for (const ch of t) h = (h * 31 + ch.charCodeAt(0)) % 360; return h; };
   const Avatar = ({ c, size = 49 }: { c: Contact; size?: number }) => (
     <div className="rounded-full flex items-center justify-center font-semibold text-white shrink-0 select-none" style={{ width: size, height: size, fontSize: size * 0.4, background: `hsl(${hue(c.phone)} 45% 42%)` }}>
@@ -176,8 +184,8 @@ export default function Inbox({ contacts, waReady, onChanged, initialPhone }: Pr
             <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search or start a new chat"
               className="w-full bg-transparent outline-none text-[15px] placeholder-[#667781] dark:placeholder-[#8696a0]" />
           </div>
-          <div className="mt-3 flex gap-2 text-[14px]">
-            {([['all', 'All'], ['person', 'Needs a person'], ['bot', 'Bot active']] as const).map(([k, label]) => (
+          <div className="mt-3 flex flex-wrap gap-2 text-[14px]">
+            {([['all', 'All'], ['waiting', waitingCount ? `Waiting (${waitingCount})` : 'Waiting'], ['person', 'With team'], ['bot', 'Bot active']] as const).map(([k, label]) => (
               <button key={k} onClick={() => setFilter(k)}
                 className={`px-3 py-1 rounded-full border transition ${filter === k ? 'bg-[#d9fdd3] dark:bg-[#103529] border-transparent text-[#008069] dark:text-[#06cf9c] font-semibold' : 'border-[#e9edef] dark:border-[#2a3942] text-[#54656f] dark:text-[#8696a0] hover:bg-[#f0f2f5] dark:hover:bg-[#202c33]'}`}>
                 {label}
@@ -186,7 +194,7 @@ export default function Inbox({ contacts, waReady, onChanged, initialPhone }: Pr
           </div>
         </div>
         <div className="flex-1 overflow-y-auto">
-          {shown.length === 0 && <p className="p-6 text-center text-[14px] text-[#667781] dark:text-[#8696a0]">No chats match.</p>}
+          {shown.length === 0 && <p className="p-6 text-center text-[14px] text-[#667781] dark:text-[#8696a0]">{filter === 'waiting' && !q ? 'Nobody is waiting for a person.' : 'No chats match.'}</p>}
           {shown.map((c) => (
             <div key={c.phone} onClick={() => { setActivePhone(c.phone); setShowChat(true); }}
               className={`flex items-center gap-3.5 pl-3.5 pr-4 cursor-pointer ${c.phone === active?.phone ? 'bg-[#f0f2f5] dark:bg-[#2a3942]' : 'hover:bg-[#f5f6f6] dark:hover:bg-[#202c33]'}`}>
@@ -199,7 +207,8 @@ export default function Inbox({ contacts, waReady, onChanged, initialPhone }: Pr
                 <div className="flex items-center justify-between gap-2 mt-0.5">
                   <span className={`text-[14.5px] truncate ${c.unread > 0 ? 'text-[#111b21] dark:text-[#e9edef]' : 'text-[#667781] dark:text-[#8696a0]'}`}>{c.lastMessage?.text && c.lastMessage.direction === 'OUTBOUND' && <CheckCheck className="inline w-4 h-4 mr-1 -mt-0.5 text-[#53bdeb]" />}{preview(c)}</span>
                   <span className="shrink-0 flex items-center gap-1.5">
-                    {!c.botActive && <span className="w-5 h-5 rounded-full bg-[#fff5c4] dark:bg-[#3a3217] text-[#8a6d00] dark:text-[#ffd279] flex items-center justify-center" title="Needs a person"><UserCheck className="w-3 h-3" /></span>}
+                    {c.waiting ? <span className="px-2 h-5 rounded-full bg-[#ffe3e0] dark:bg-[#3a1d1d] text-[#c0392b] dark:text-[#ff8a80] text-[11.5px] font-semibold flex items-center" title={c.handoffAt ? `Asked for a person ${ago(c.handoffAt)}` : undefined}>Waiting</span>
+                      : !c.botActive && <span className="w-5 h-5 rounded-full bg-[#fff5c4] dark:bg-[#3a3217] text-[#8a6d00] dark:text-[#ffd279] flex items-center justify-center" title="With your team"><UserCheck className="w-3 h-3" /></span>}
                     {c.unread > 0 && <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-[#25d366] text-[#0b141a] text-[12px] font-bold flex items-center justify-center" title={`${c.unread} unread`}>{c.unread > 99 ? '99+' : c.unread}</span>}
                   </span>
                 </div>
@@ -227,11 +236,18 @@ export default function Inbox({ contacts, waReady, onChanged, initialPhone }: Pr
               <div className="text-[13px] text-[#667781] dark:text-[#8696a0] truncate">{svc ? `${svc.icon} ${svc.shortTitle}` : 'Choosing service'}</div>
             </div>
           </button>
-          <button onClick={toggleBot}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[13.5px] font-semibold transition ${active.botActive ? 'bg-[#d9fdd3] dark:bg-[#103529] text-[#008069] dark:text-[#06cf9c]' : 'bg-[#ffe3e0] dark:bg-[#3a1d1d] text-[#c0392b] dark:text-[#ff8a80]'}`}>
-            {active.botActive ? <Zap className="w-3.5 h-3.5" /> : <UserCheck className="w-3.5 h-3.5" />}
-            <span>{active.botActive ? 'Bot automated' : 'Human takeover'}</span>
-          </button>
+          {(active.botActive || active.waiting) && (
+            <button onClick={() => setPaused(true)} disabled={switching} title="Stop the bot in this chat and reply yourself"
+              className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[13.5px] font-semibold transition bg-[#00a884] hover:bg-[#008f72] text-white disabled:opacity-50">
+              <UserCheck className="w-3.5 h-3.5" /><span>Take over</span>
+            </button>
+          )}
+          {!active.botActive && (
+            <button onClick={() => setPaused(false)} disabled={switching} aria-label="Turn bot on" title="The bot answers this chat again from the customer's next message"
+              className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[13.5px] font-semibold transition bg-[#d9fdd3] dark:bg-[#103529] text-[#008069] dark:text-[#06cf9c] disabled:opacity-50">
+              <Zap className="w-3.5 h-3.5" /><span className={active.waiting ? 'hidden sm:inline' : ''}>Turn bot on</span>
+            </button>
+          )}
           <button onClick={() => setInfo((v) => !v)} className={`p-2 rounded-full hover:bg-black/5 dark:hover:bg-white/10 ${info ? 'text-[#008069] dark:text-[#06cf9c]' : 'text-[#54656f] dark:text-[#aebac1]'}`} title="Contact info" aria-label="Contact info"><Info className="w-5 h-5" /></button>
         </header>
 
@@ -274,10 +290,18 @@ export default function Inbox({ contacts, waReady, onChanged, initialPhone }: Pr
               </div>
             );
           })}
+          {active.botActive && active.replyDueAt && (
+            <div className="flex justify-center my-4">
+              <span className="max-w-[90%] text-center px-3 py-1.5 rounded-lg bg-white/90 dark:bg-[#182229] text-[13px] text-[#54656f] dark:text-[#8696a0] shadow-sm">
+                {new Date(active.replyDueAt).getTime() > Date.now() ? `The bot will reply from ${new Date(active.replyDueAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}, within its reply hours.` : 'The bot will reply when its reply hours begin.'}
+              </span>
+            </div>
+          )}
           {!active.botActive && (
             <div className="flex flex-col items-center my-4 gap-2">
               <span className="max-w-[90%] text-center px-3 py-1.5 rounded-lg bg-[#fff5c4] dark:bg-[#182229] text-[13px] text-[#54656f] dark:text-[#ffd279] shadow-sm">
-                {active.handoffAt ? 'The customer asked for a person: ' : 'Human takeover: '}bot replies are paused for this number.
+                {active.waiting ? 'The customer asked for a person and is waiting. The bot is off and their messages stay unread until you press Take over.'
+                  : `${active.takenOverBy === 'phone' ? 'Taken over from the phone' : active.takenOverBy ? `Taken over by ${active.takenOverBy}` : 'Taken over by your team'}. The bot is off in this chat.`}
               </span>
               {active.handoffSummary && <p className="max-w-[90%] sm:max-w-[65%] px-3 py-2 rounded-lg bg-white dark:bg-[#202c33] text-[14px] whitespace-pre-line shadow-sm"><strong>Briefing:</strong> {active.handoffSummary}</p>}
             </div>
@@ -310,7 +334,7 @@ export default function Inbox({ contacts, waReady, onChanged, initialPhone }: Pr
             <button onClick={() => setCanned((v) => !v)} className="p-2.5 rounded-full text-[#54656f] dark:text-[#aebac1] hover:bg-black/5 dark:hover:bg-white/10" title="Quick replies" aria-label="Quick replies"><MessageSquareText className="w-5 h-5" /></button>
             <input value={reply} onChange={(e) => setReply(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && canReply && sendReply()}
               disabled={!canReply}
-              placeholder={!waReady ? 'WhatsApp is not connected' : active.botActive ? 'Take over (button above) to type a message' : file ? 'Add a caption (optional)' : 'Type a message'}
+              placeholder={!waReady ? 'WhatsApp is not connected' : active.botActive || active.waiting ? 'Press Take over to type a message' : file ? 'Add a caption (optional)' : 'Type a message'}
               className="flex-1 min-w-0 rounded-lg bg-white dark:bg-[#2a3942] px-4 py-2.5 text-[15px] outline-none placeholder-[#667781] dark:placeholder-[#8696a0] disabled:opacity-60" />
             <button onClick={sendReply} disabled={!canReply || (!reply.trim() && !file) || sending} aria-label="Send"
               className="w-10 h-10 rounded-full bg-[#00a884] hover:bg-[#008f72] text-white flex items-center justify-center transition disabled:opacity-40">

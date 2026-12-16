@@ -6,14 +6,18 @@ import type { Workspace } from '../types';
 
 type Fields = Pick<
   Workspace,
-  'timezone' | 'businessName' | 'tagline' | 'description' | 'welcomeIntro' | 'tone' | 'languages' | 'bookingLabel' | 'bookingUrl' | 'bookingNote' | 'formUrl' | 'knowledge' | 'aiInstructions' | 'notifyEmail' | 'notifyPhone' | 'handoffEnabled' | 'handoffMessage' | 'languageStep' | 'languageWelcome' | 'followUpsEnabled' | 'aiConversation'
+  'timezone' | 'businessName' | 'tagline' | 'description' | 'welcomeIntro' | 'tone' | 'languages' | 'bookingLabel' | 'bookingUrl' | 'bookingNote' | 'formUrl' | 'knowledge' | 'aiInstructions' | 'notifyEmail' | 'notifyPhone' | 'handoffEnabled' | 'handoffMessage' | 'languageStep' | 'languageWelcome' | 'followUpsEnabled' | 'aiConversation' | 'replyDelaySec' | 'replyHoursMode' | 'workDays' | 'workStart' | 'workEnd'
 >;
 
 const pick = (w: Workspace): Fields => ({
   timezone: w.timezone, businessName: w.businessName, tagline: w.tagline, description: w.description, welcomeIntro: w.welcomeIntro, tone: w.tone,
   languages: w.languages, bookingLabel: w.bookingLabel, bookingUrl: w.bookingUrl, bookingNote: w.bookingNote, formUrl: w.formUrl,
-  knowledge: w.knowledge, aiInstructions: w.aiInstructions ?? '', notifyEmail: w.notifyEmail, notifyPhone: w.notifyPhone, handoffEnabled: w.handoffEnabled, handoffMessage: w.handoffMessage, languageStep: w.languageStep, languageWelcome: w.languageWelcome, followUpsEnabled: w.followUpsEnabled, aiConversation: w.aiConversation
+  knowledge: w.knowledge, aiInstructions: w.aiInstructions ?? '', notifyEmail: w.notifyEmail, notifyPhone: w.notifyPhone, handoffEnabled: w.handoffEnabled, handoffMessage: w.handoffMessage, languageStep: w.languageStep, languageWelcome: w.languageWelcome, followUpsEnabled: w.followUpsEnabled, aiConversation: w.aiConversation,
+  replyDelaySec: w.replyDelaySec, replyHoursMode: w.replyHoursMode, workDays: w.workDays, workStart: w.workStart, workEnd: w.workEnd
 });
+
+const DELAYS: [number, string][] = [[0, 'Right away'], [15, '15 seconds'], [30, '30 seconds'], [60, '1 minute'], [120, '2 minutes'], [300, '5 minutes'], [600, '10 minutes'], [900, '15 minutes'], [1800, '30 minutes'], [3600, '1 hour']];
+const WEEK: [number, string][] = [[1, 'Mon'], [2, 'Tue'], [3, 'Wed'], [4, 'Thu'], [5, 'Fri'], [6, 'Sat'], [0, 'Sun']];
 
 export default function BusinessProfile({ workspace, onSaved }: { workspace: Workspace; onSaved: () => void }) {
   const [f, setF] = useState<Fields>(() => pick(workspace));
@@ -169,8 +173,45 @@ export default function BusinessProfile({ workspace, onSaved }: { workspace: Wor
           {alertInfo && !alertInfo.whatsappReady && <p className="text-[12.5px] text-warn mt-1">Connect WhatsApp first: alerts are sent from your linked number.</p>}
         </div>
         <div className="sm:col-span-2 border-t border-line pt-4">
+          <h4 className="text-sm font-bold text-fg">When the bot replies</h4>
+          <p className="text-[12.5px] text-muted mt-1">How long the bot waits before it answers, and at what hours. If your team replies first, the bot stays quiet.</p>
+        </div>
+        <div>
+          <label className={label} htmlFor="reply-delay">Wait before replying</label>
+          <select id="reply-delay" value={f.replyDelaySec} onChange={(e) => setF((x) => ({ ...x, replyDelaySec: Number(e.target.value) }))} className={input}>
+            {(DELAYS.some(([s]) => s === f.replyDelaySec) ? DELAYS : [...DELAYS, [f.replyDelaySec, `${f.replyDelaySec} seconds`] as [number, string]]).map(([s, text]) => <option key={s} value={s}>{text}</option>)}
+          </select>
+        </div>
+        <div>
+          <label className={label} htmlFor="reply-hours">Reply at</label>
+          <select id="reply-hours" value={f.replyHoursMode} onChange={(e) => setF((x) => ({ ...x, replyHoursMode: e.target.value as Fields['replyHoursMode'] }))} className={input}>
+            <option value="always">Any time</option>
+            <option value="during">Only during working hours</option>
+            <option value="outside">Only outside working hours (my team replies in the day)</option>
+          </select>
+        </div>
+        {f.replyHoursMode !== 'always' && (
+          <div className="sm:col-span-2 bg-sunken border border-line rounded-xl p-3">
+            <span className={label}>Working hours ({f.timezone || 'UTC'})</span>
+            <div className="flex flex-wrap items-center gap-2">
+              {WEEK.map(([d, name]) => {
+                const on = f.workDays.includes(d);
+                return (
+                  <button key={d} type="button" aria-pressed={on} onClick={() => setF((x) => ({ ...x, workDays: on ? x.workDays.filter((v) => v !== d) : [...x.workDays, d] }))}
+                    className={`px-3 py-1.5 text-xs font-semibold rounded-lg border ${on ? 'bg-brand-soft text-brand-text border-brand/40' : 'bg-card text-muted border-line'}`}>{name}</button>
+                );
+              })}
+              <span className="flex items-center gap-2 text-xs text-muted">
+                <input type="time" aria-label="Working hours start" required value={f.workStart} onChange={set('workStart')} className={input + ' bg-card'} /> to
+                <input type="time" aria-label="Working hours end" required value={f.workEnd} onChange={set('workEnd')} className={input + ' bg-card'} />
+              </span>
+            </div>
+            <p className="text-[12.5px] text-muted mt-2">{f.replyHoursMode === 'during' ? 'Messages that arrive outside these hours wait unread, and the bot answers them when the hours begin.' : 'Messages that arrive in these hours are left for your team. The bot answers what is still open when the hours end.'}</p>
+          </div>
+        )}
+        <div className="sm:col-span-2 border-t border-line pt-4">
           <h4 className="text-sm font-bold text-fg">Talk to a person</h4>
-          <p className="text-[12.5px] text-muted mt-1">When a customer asks for a human, the bot stops replying in that chat, you get a short AI briefing on WhatsApp or email, and the chat shows as &ldquo;Needs a person&rdquo;. Switch the bot back on for that chat when you are done.</p>
+          <p className="text-[12.5px] text-muted mt-1">When a customer asks for a human, the bot stops replying in that chat, you get a short AI briefing on WhatsApp or email, and the chat waits in the Inbox under &ldquo;Waiting&rdquo; with its messages unread. Press Take over to reply, and turn the bot back on for that chat when you are done.</p>
         </div>
         <label className="sm:col-span-2 flex items-center gap-2 text-xs text-fg2">
           <input type="checkbox" checked={f.handoffEnabled} onChange={(e) => setF((x) => ({ ...x, handoffEnabled: e.target.checked }))} />

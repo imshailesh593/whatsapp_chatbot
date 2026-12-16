@@ -238,7 +238,7 @@ export default function Crm({ contacts, includeTest, onIncludeTest, onOpen, onOp
                         title={c.botActive ? 'Bot is answering. Click to pause and take over.' : c.handoffAt ? 'The customer asked for a person. Click to hand the chat back to the bot.' : 'Bot paused (human mode). Click to resume.'}
                       >
                         {c.botActive ? <Zap className="w-3 h-3" /> : <UserCheck className="w-3 h-3" />}
-                        <span>{c.botActive ? 'Bot Active' : c.handoffAt ? 'Needs a person' : 'Human Mode'}</span>
+                        <span>{c.botActive ? 'Bot Active' : c.waiting ? 'Waiting for a person' : 'With team'}</span>
                       </button>
                     </td>
                     <td className="py-3.5 px-4 text-right" onClick={(e) => e.stopPropagation()}>

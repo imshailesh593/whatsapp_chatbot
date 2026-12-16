@@ -16,6 +16,7 @@ import { startFollowUpWorker } from './services/crm';
 import { startAppointmentWorker } from './services/calendar';
 import { startRenewalWorker } from './services/billing';
 import { startCustomerFollowUps } from './services/followups';
+import { startReplyTiming } from './services/replyTiming';
 import { registerPublicApi } from './publicApi';
 import { registerSite } from './site';
 import { loadRuntimeConfig } from './services/runtimeConfig';
@@ -69,6 +70,7 @@ const followUps = startFollowUpWorker();
 const appointments = startAppointmentWorker();
 const renewals = startRenewalWorker();
 const customerFollowUps = startCustomerFollowUps();
+const replyTiming = startReplyTiming();
 const mediaSweep = startMediaSweep();
 let client: { stop(): Promise<void> } | null = null;
 startWhatsApp()
@@ -81,6 +83,7 @@ const shutdown = async () => {
   followUps.stop();
   appointments.stop();
   customerFollowUps.stop();
+  replyTiming.stop();
   mediaSweep.stop();
   renewals.stop();
   await app.close();

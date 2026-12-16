@@ -1,6 +1,6 @@
-import { SessionStage } from '@prisma/client';
+import { SessionStage, type Session } from '@prisma/client';
 import { prisma } from '../lib/prisma';
-import { batchReplies, sendTextMessage, logMessage, isCapturing, leadWithPhoto } from './transport';
+import { batchReplies, sendTextMessage, logMessage, isCapturing, leadWithPhoto, markSeen } from './transport';
 import { photoTag } from '../lib/photoTag';
 import { FIRST_REPLY, photoFor, questionText, withPhoto } from './messagePhotos';
 import { answerFreeform } from './gemini';
@@ -29,6 +29,7 @@ import {
 
 const RESET_COMMANDS = ['reset', 'menu', 'restart', 'start'];
 const OPT_OUT_COMMANDS = ['stop', 'unsubscribe', 'stop all'];
+export const isOptOut = (text: string) => OPT_OUT_COMMANDS.includes(text.trim().toLowerCase());
 const LANGUAGE_COMMANDS = ['language', 'change language', 'lang', 'भाषा'];
 // The consultation link goes out only when the customer asks for more information, a detailed talk or to book (fee questions are answered, not redirected)
 const BOOK_COMMAND_RE = /^(book|book now|book appointment|book an appointment|book a call|book a consultation|schedule|schedule a call)$/i;
@@ -61,6 +62,25 @@ async function recentChat(workspaceId: string, phone: string, current: string): 
   if (turns.length && turns[turns.length - 1].role === 'user' && turns[turns.length - 1].text === current) turns.pop();
   while (turns.length && turns[0].role !== 'user') turns.shift();
   return turns;
+}
+
+/**
+ * The chat of a customer who just wrote, created on their first message. Null when a new chat may not be started
+ * (not paid yet, subscription lapsed, or this month's conversation allowance is used).
+ */
+export async function openSession(cfg: BotConfig, phoneNumber: string, contactName: string | undefined, text: string): Promise<{ session: Session; created: boolean } | null> {
+  const workspaceId = cfg.ws.id;
+  const key = { workspaceId_phoneNumber: { workspaceId, phoneNumber } };
+  const session = await prisma.session.findUnique({ where: key });
+  if (session) {
+    await prisma.session.update({ where: key, data: { lastInteractionAt: new Date(), followUpCount: 0 } });
+    return { session, created: false };
+  }
+  if (!isCapturing() && (!accessState(cfg.ws).active || !(await admitConversation(cfg.ws)))) return null;
+  // A click-to-chat link can carry a campaign tag: "... (ref: summer24)"
+  const source = /\(ref:\s*([A-Za-z0-9_-]{1,30})\)/i.exec(text)?.[1]?.toLowerCase() ?? null;
+  // readAt: the team has read nothing yet (the first message was stored just before this)
+  return { session: await prisma.session.create({ data: { workspaceId, phoneNumber, contactName: contactName || null, source, readAt: new Date(0) } }), created: true };
 }
 
 /**
@@ -105,30 +125,25 @@ async function processIncoming(
   const tryAnswer = async (question: string): Promise<boolean> => {
     // Over the plan's AI allowance the bot keeps to its fixed replies
     if (!isCapturing() && !(await admitAiReply(cfg.ws))) return false;
-    const answer = await answerFreeform(cfg, question, cfg.ws.languageStep ? session?.language : null, await recentChat(workspaceId, phoneNumber, question));
+    const answer = await answerFreeform(cfg, question, cfg.ws.languageStep ? session.language : null, await recentChat(workspaceId, phoneNumber, question));
     if (!answer) return false;
     await send(phoneNumber, answer);
     return true;
   };
 
   // 1. Fetch or create session
-  let session = await prisma.session.findUnique({ where: key });
-  const newChat = !session;
-  if (!session) {
-    // Not paid yet / subscription lapsed, or this month's conversation allowance is used: do not start new chats
-    if (!isCapturing() && (!accessState(cfg.ws).active || !(await admitConversation(cfg.ws)))) return;
-    // A click-to-chat link can carry a campaign tag: "... (ref: summer24)"
-    const source = /\(ref:\s*([A-Za-z0-9_-]{1,30})\)/i.exec(text)?.[1]?.toLowerCase() ?? null;
-    session = await prisma.session.create({ data: { workspaceId, phoneNumber, contactName: contactName || null, source } });
-  } else {
-    await prisma.session.update({ where: key, data: { lastInteractionAt: new Date(), followUpCount: 0 } });
-  }
+  const opened = await openSession(cfg, phoneNumber, contactName, text);
+  if (!opened) return;
+  let session = opened.session;
+  const newChat = opened.created;
 
   // A human agent has taken over, or the workspace has not gone live yet: suppress automated replies
   if (session.isAgentPaused || session.stage === SessionStage.AGENT_TAKEOVER) return;
   if (!cfg.ws.botEnabled && !isCapturing()) return;
   if (!isCapturing() && !accessState(cfg.ws).active) return;
   if (cfg.services.length === 0) return;
+  // The bot is going to answer, so it has read the message. In every case above the chat stays unread on WhatsApp for the team.
+  if (!isCapturing()) await markSeen(workspaceId, phoneNumber);
   // The first-reply photo goes with the first thing we ever send this chat (a burst of first messages is still the first reply)
   const welcomePhoto = photoFor(cfg, FIRST_REPLY);
   if (welcomePhoto && !OPT_OUT_COMMANDS.includes(lower)) {

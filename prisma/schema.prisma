@@ -54,6 +54,14 @@ model Workspace {
   followUpsEnabled       Boolean   @default(false) @map("follow_ups_enabled")
   /// The whole chat is written by the AI around the business's questions (falls back to the fixed menu when the AI is unavailable)
   aiConversation         Boolean   @default(true) @map("ai_conversation")
+  /// Seconds the bot waits after a customer's message before it answers (0: at once)
+  replyDelaySec          Int       @default(0) @map("reply_delay_sec")
+  /// When the bot answers: always | during (only in the working hours) | outside (only when the team is off)
+  replyHoursMode         String    @default("always") @map("reply_hours_mode")
+  /// Working hours in the business's time zone: days 0 (Sunday) to 6, "HH:MM" times
+  workDays               Int[]     @default([1, 2, 3, 4, 5, 6]) @map("work_days")
+  workStart              String    @default("09:00") @map("work_start")
+  workEnd                String    @default("18:00") @map("work_end")
   /// Short code in this business referral link
   referralCode           String?   @unique @map("referral_code")
   /// Workspace that referred this one (plain text so deleting a referrer does not touch the referred)
@@ -182,6 +190,12 @@ model Session {
   /// Set when the customer asked for a person: the bot stepped back and the team was alerted
   handoffAt         DateTime?    @map("handoff_at")
   handoffSummary    String       @default("") @map("handoff_summary")
+  /// When a team member pressed "Take over" (or replied from the phone); a hand-off without it is still waiting in the queue
+  takenOverAt       DateTime?    @map("taken_over_at")
+  takenOverBy       String       @default("") @map("taken_over_by")
+  /// The customer's messages since replySince are held back and answered from replyDueAt on (reply delay / reply hours)
+  replyDueAt        DateTime?    @map("reply_due_at")
+  replySince        DateTime?    @map("reply_since")
   /// Language the customer chose (workspaces with languageStep)
   language          String?
   /// Follow-up nudges sent since the customer's last message; reset when they reply
@@ -204,6 +218,7 @@ model Session {
 
   @@unique([workspaceId, phoneNumber])
   @@index([stage])
+  @@index([replyDueAt])
   @@map("mns_sessions")
 }
 

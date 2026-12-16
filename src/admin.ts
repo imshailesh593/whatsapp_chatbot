@@ -21,7 +21,9 @@ import { ZERNIO_PLATFORMS, connectLink as zernioConnectLink, deleteAccount as ze
 import { createWorkspaceWithOwner } from './lib/workspaces';
 import { handleIncomingMessage } from './services/engine';
 import { clearSimHistory } from './services/aiChat';
-import { captureReplies, sendTextMessage, sendMediaMessage } from './services/transport';
+import { captureReplies, markSeen, sendTextMessage, sendMediaMessage } from './services/transport';
+import { botBackOnData, takeOverData } from './services/handoff';
+import { MAX_REPLY_DELAY_SEC, REPLY_HOURS_MODES, validTime, type ReplyHoursMode } from './lib/replyHours';
 import { fileOf, servedType, removeWorkspaceMedia } from './services/mediaStore';
 import { invalidateConfig, loadConfig, saveServices, seedDefaultWorkspace, type BotConfig } from './services/botConfig';
 import { onboardingAvailable, onboardingTurn, parseDraft, type ChatTurn, type Draft } from './services/onboarding';
@@ -108,6 +110,11 @@ function toContact(s: SessionWithLead, cfg: BotConfig, owners: Map<string, strin
     botActive: !s.isAgentPaused,
     handoffAt: s.handoffAt?.toISOString() ?? null,
     handoffSummary: s.handoffAt ? s.handoffSummary : '',
+    // asked for a person and nobody has taken the chat yet
+    waiting: s.isAgentPaused && !!s.handoffAt && !s.takenOverAt,
+    takenOverAt: s.takenOverAt?.toISOString() ?? null,
+    takenOverBy: s.takenOverBy,
+    replyDueAt: s.replyDueAt?.toISOString() ?? null,
     answers: labelAnswers(answers, service?.questions),
     notes: lead?.counsellorNotes ?? null,
     hasLead: !!lead,
@@ -164,6 +171,31 @@ const WS_MAX: Record<(typeof WS_FIELDS)[number], number> = {
 };
 const URL_FIELDS = new Set(['formUrl', 'bookingUrl']);
 
+/** Reply delay and reply hours from the settings form; only what was sent, checked. */
+function pickReplyTiming(b: Record<string, unknown>): { data: Prisma.WorkspaceUpdateInput } | { error: string } {
+  const data: Prisma.WorkspaceUpdateInput = {};
+  if (b.replyDelaySec !== undefined) {
+    const n = Number(b.replyDelaySec);
+    if (!Number.isInteger(n) || n < 0 || n > MAX_REPLY_DELAY_SEC) return { error: 'The reply delay must be between 0 seconds and 1 hour' };
+    data.replyDelaySec = n;
+  }
+  if (b.replyHoursMode !== undefined) {
+    if (!REPLY_HOURS_MODES.includes(b.replyHoursMode as ReplyHoursMode)) return { error: 'Unknown setting for when the bot replies' };
+    data.replyHoursMode = b.replyHoursMode as string;
+  }
+  if (b.workDays !== undefined) {
+    const days = Array.isArray(b.workDays) ? [...new Set(b.workDays.map(Number))].sort() : [];
+    if (days.length === 0 || days.some((d) => !Number.isInteger(d) || d < 0 || d > 6)) return { error: 'Choose at least one working day' };
+    data.workDays = days;
+  }
+  for (const f of ['workStart', 'workEnd'] as const) {
+    if (b[f] === undefined) continue;
+    if (!validTime(b[f])) return { error: 'Working hours must be times like 09:00' };
+    data[f] = b[f] as string;
+  }
+  return { data };
+}
+
 function pickWorkspaceFields(body: Record<string, unknown>): { data: Partial<Record<(typeof WS_FIELDS)[number], string>> } | { error: string } {
   const data: Partial<Record<(typeof WS_FIELDS)[number], string>> = {};
   for (const f of WS_FIELDS) {
@@ -215,6 +247,11 @@ const publicWorkspace = (w: Workspace) => ({
   languageWelcome: w.languageWelcome,
   followUpsEnabled: w.followUpsEnabled,
   aiConversation: w.aiConversation,
+  replyDelaySec: w.replyDelaySec,
+  replyHoursMode: w.replyHoursMode,
+  workDays: w.workDays,
+  workStart: w.workStart,
+  workEnd: w.workEnd,
   onboardingCompleted: w.onboardingCompleted,
   botEnabled: w.botEnabled
 });
@@ -749,9 +786,11 @@ export function registerAdmin(app: FastifyInstance, opts: { getQr: (workspaceId:
     const picked = pickWorkspaceFields((req.body ?? {}) as Record<string, unknown>);
     if ('error' in picked) return reply.status(400).send({ error: picked.error });
     const b = (req.body ?? {}) as Record<string, unknown>;
+    const timing = pickReplyTiming(b);
+    if ('error' in timing) return reply.status(400).send({ error: timing.error });
     const flags: Record<string, boolean> = {};
     for (const f of ['handoffEnabled', 'languageStep', 'followUpsEnabled', 'aiConversation']) if (typeof b[f] === 'boolean') flags[f] = b[f] as boolean;
-    const w = await prisma.workspace.update({ where: { id: wsId(req) }, data: { ...picked.data, ...flags } });
+    const w = await prisma.workspace.update({ where: { id: wsId(req) }, data: { ...picked.data, ...flags, ...timing.data } });
     invalidateConfig(w.id);
     return { workspace: publicWorkspace(w) };
   });
@@ -1177,8 +1216,11 @@ export function registerAdmin(app: FastifyInstance, opts: { getQr: (workspaceId:
   // The team opened this chat: its messages so far are read
   app.post('/admin/api/contacts/:phone/read', { preHandler: guard }, async (req) => {
     const { phone } = req.params as { phone: string };
-    await prisma.session.updateMany({ where: { workspaceId: wsId(req), phoneNumber: phone }, data: { readAt: new Date() } });
-    return { ok: true };
+    const w = wsId(req);
+    // Looking into a chat that waits for a person does not open it: it stays unread, here and for the customer, until someone takes over
+    const r = await prisma.session.updateMany({ where: { workspaceId: w, phoneNumber: phone, NOT: { isAgentPaused: true, handoffAt: { not: null }, takenOverAt: null } }, data: { readAt: new Date() } });
+    if (r.count > 0 && !phone.startsWith(SIM_PREFIX) && (await prisma.session.count({ where: { workspaceId: w, phoneNumber: phone, isAgentPaused: true } }))) await markSeen(w, phone);
+    return { ok: r.count > 0 };
   });
 
   app.patch('/admin/api/contacts/:phone', { preHandler: guard }, async (req, reply) => {
@@ -1190,8 +1232,9 @@ export function registerAdmin(app: FastifyInstance, opts: { getQr: (workspaceId:
     if (!session) return reply.status(404).send({ error: 'Contact not found' });
 
     if (typeof b.paused === 'boolean') {
-      // Switching the bot back on ends a hand-off
-      await prisma.session.update({ where: key, data: b.paused ? { isAgentPaused: true } : { isAgentPaused: false, handoffAt: null, handoffSummary: '' } });
+      // Taking over opens the chat (read here, blue ticks for the customer); switching the bot back on ends a hand-off
+      await prisma.session.update({ where: key, data: b.paused ? { ...takeOverData(me(req).email), readAt: new Date() } : botBackOnData() });
+      if (b.paused) await markSeen(w, phone);
     }
     const crmEdit = b.ownerId !== undefined || b.tags !== undefined || b.followUpAt !== undefined;
     if (b.notes !== undefined || b.stage !== undefined || crmEdit) {
@@ -1242,7 +1285,7 @@ export function registerAdmin(app: FastifyInstance, opts: { getQr: (workspaceId:
     if (phone.startsWith(SIM_PREFIX)) return reply.status(400).send({ error: 'Cannot message a simulator contact' });
     const session = await prisma.session.findUnique({ where: { workspaceId_phoneNumber: { workspaceId: w, phoneNumber: phone } } });
     if (!session) return reply.status(404).send({ error: 'Contact not found' });
-    if (!session.isAgentPaused) return reply.status(409).send({ error: 'Pause the bot for this chat before replying manually' });
+    if (!session.isAgentPaused || (session.handoffAt && !session.takenOverAt)) return reply.status(409).send({ error: 'Take over this chat before replying' });
     if (isSocial(phone) ? !(await metaStatus(w)).connected : waFor(w).status !== 'ready') return reply.status(503).send({ error: isSocial(phone) ? 'Instagram / Facebook is not connected' : 'WhatsApp is not connected' });
     try {
       await sendTextMessage(w, phone, text);
@@ -1300,7 +1343,7 @@ export function registerAdmin(app: FastifyInstance, opts: { getQr: (workspaceId:
     if (isSocial(phone)) return reply.status(400).send({ error: 'Attachments are not supported for Instagram / Facebook chats yet' });
     const session = await prisma.session.findUnique({ where: { workspaceId_phoneNumber: { workspaceId: w, phoneNumber: phone } } });
     if (!session) return reply.status(404).send({ error: 'Contact not found' });
-    if (!session.isAgentPaused) return reply.status(409).send({ error: 'Pause the bot for this chat before replying manually' });
+    if (!session.isAgentPaused || (session.handoffAt && !session.takenOverAt)) return reply.status(409).send({ error: 'Take over this chat before replying' });
     if (waFor(w).status !== 'ready') return reply.status(503).send({ error: 'WhatsApp is not connected' });
     const ext = type.mime === 'application/pdf' ? '.pdf' : type.mime === 'image/jpeg' ? '.jpg' : type.mime === 'image/png' ? '.png' : type.mime === 'image/webp' ? '.webp' : type.mime === 'video/quicktime' ? '.mov' : '.mp4';
     const base = String(body.name ?? 'file').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '').replace(/\.[A-Za-z0-9]{1,5}$/, '').trim().slice(0, 80) || 'file';

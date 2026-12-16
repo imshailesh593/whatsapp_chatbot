@@ -14,6 +14,8 @@ export interface Transport {
   sendText(to: string, text: string): Promise<void>;
   /** Sends a photo, video or document (WhatsApp only) */
   sendMedia?(to: string, media: OutgoingMedia): Promise<void>;
+  /** Shows the customer their messages as read (blue ticks) */
+  markSeen?(to: string): Promise<void>;
   /** Is the underlying connection usable right now? */
   ready?(): boolean;
 }
@@ -74,6 +76,12 @@ export async function sendMediaMessage(workspaceId: string, to: string, media: O
   } catch (err) {
     console.error('[log] failed to store attachment:', (err as Error).message);
   }
+}
+
+/** The bot or a person has read this chat: only now does the customer see blue ticks (WhatsApp). Cosmetic, never fails. */
+export async function markSeen(workspaceId: string, to: string): Promise<void> {
+  if (isSocial(to)) return;
+  await transports.get(workspaceId)?.markSeen?.(to).catch(() => undefined);
 }
 
 /** Is a delivery channel connected for this workspace? */
