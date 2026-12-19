@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link2, Loader2, Share2, Unplug } from 'lucide-react';
 import { api } from '../api';
 import type { ZernioStatus } from '../types';
+import ZernioPosts from './ZernioPosts';
 
 const LABEL: Record<string, string> = { instagram: 'Instagram', facebook: 'Facebook', linkedin: 'LinkedIn', youtube: 'YouTube', tiktok: 'TikTok', twitter: 'X (Twitter)', threads: 'Threads', pinterest: 'Pinterest' };
 
@@ -88,6 +89,7 @@ export default function ZernioLink() {
           ))}
         </ul>
       ) : <p className="mt-4 text-[12.5px] text-muted">Nothing connected yet.</p>}
+      {status.accounts.length > 0 && <ZernioPosts accounts={status.accounts} />}
     </div>
   );
 }

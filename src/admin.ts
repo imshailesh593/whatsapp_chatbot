@@ -727,6 +727,78 @@ export function registerAdmin(app: FastifyInstance, opts: { getQr: (workspaceId:
     return { ok: true };
   });
 
+  // ---- posting to the connected accounts ----
+  const zernioProfileOf = async (req: FastifyRequest) => (await prisma.workspace.findUniqueOrThrow({ where: { id: wsId(req) }, select: { zernioProfileId: true, timezone: true } }));
+
+  app.get('/admin/api/zernio/posts', { preHandler: guard }, async (req) => {
+    const ws = await zernioProfileOf(req);
+    if (!zernioConfigured() || !ws.zernioProfileId) return { posts: [] };
+    try {
+      const posts = await zernio.listPosts(ws.zernioProfileId);
+      return {
+        posts: posts.map((p) => ({
+          id: p.id,
+          status: p.status,
+          content: (p.content ?? '').slice(0, 280),
+          scheduledFor: p.scheduledFor ?? null,
+          destinations: (p.platforms ?? []).map((d) => ({ platform: d.platform ?? '', name: d.username ?? '', status: d.status ?? '', url: d.platformPostUrl ?? null, error: d.error ? String((d.error as any)?.message ?? d.error).slice(0, 200) : '' }))
+        }))
+      };
+    } catch (e) {
+      console.error('[zernio] posts failed:', (e as Error).message);
+      return { posts: [] };
+    }
+  });
+
+  app.post('/admin/api/zernio/posts', { preHandler: manager }, async (req, reply) => {
+    const b = (req.body ?? {}) as { content?: string; mediaUrls?: string[]; accountIds?: string[]; scheduledFor?: string; requestId?: string };
+    const ws = await zernioProfileOf(req);
+    if (!zernioConfigured() || !ws.zernioProfileId) return reply.status(400).send({ error: 'Connect an account first.' });
+    const content = String(b.content ?? '').trim().slice(0, 3000);
+    const mediaUrls = (Array.isArray(b.mediaUrls) ? b.mediaUrls : []).map((u) => String(u).trim()).filter(Boolean).slice(0, 10);
+    if (mediaUrls.some((u) => !/^https:\/\/\S+$/i.test(u))) return reply.status(400).send({ error: 'Picture and video links must start with https://' });
+    if (!content && !mediaUrls.length) return reply.status(400).send({ error: 'Write something or add a picture.' });
+    const wanted = new Set((Array.isArray(b.accountIds) ? b.accountIds : []).map(String));
+    if (!wanted.size) return reply.status(400).send({ error: 'Choose at least one account.' });
+    const scheduledFor = b.scheduledFor ? String(b.scheduledFor) : undefined;
+    if (scheduledFor && !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/.test(scheduledFor)) return reply.status(400).send({ error: 'That date and time is not valid.' });
+    try {
+      // only this business's own accounts can be posted to
+      const mine = (await zernio.listAccounts(ws.zernioProfileId)).filter((a) => wanted.has(a.id) && a.status !== 'disconnected');
+      if (mine.length !== wanted.size) return reply.status(400).send({ error: 'One of those accounts is not connected any more.' });
+      const post = await zernio.createPost({
+        content,
+        mediaUrls,
+        profileId: ws.zernioProfileId,
+        destinations: mine.map((a) => ({ platform: a.platform, accountId: a.id })),
+        scheduledFor,
+        timezone: ws.timezone || undefined,
+        requestId: String(b.requestId ?? '').slice(0, 64) || crypto.randomUUID()
+      });
+      await audit(req, scheduledFor ? 'zernio.post.schedule' : 'zernio.post.publish', wsId(req), `${mine.map((a) => a.platform).join(',')}: ${content.slice(0, 80)}`);
+      return { id: post.id, status: post.status, warnings: post.warnings ?? [] };
+    } catch (e) {
+      // Zernio's own message names what a platform needs (for example a picture for Instagram), so it is passed on
+      const msg = e instanceof zernio.ZernioError && e.status >= 400 && e.status < 500 && e.status !== 401 && e.status !== 403 ? e.message : 'Could not post right now. Please try again.';
+      console.error('[zernio] post failed:', (e as Error).message);
+      return reply.status(502).send({ error: msg });
+    }
+  });
+
+  app.post('/admin/api/zernio/posts/delete', { preHandler: manager }, async (req, reply) => {
+    const id = String(((req.body ?? {}) as { id?: string }).id ?? '');
+    const ws = await zernioProfileOf(req);
+    try {
+      const p = ws.zernioProfileId && id ? await zernio.getPost(id) : null;
+      if (!p || p.profileId !== ws.zernioProfileId) return reply.status(404).send({ error: 'Post not found' });
+      await zernio.deletePost(id);
+    } catch (e) {
+      return reply.status(502).send({ error: e instanceof zernio.ZernioError && e.status === 400 ? 'A post that is already published has to be removed on the platform itself.' : 'Could not delete. Please try again.' });
+    }
+    await audit(req, 'zernio.post.delete', wsId(req), id);
+    return { ok: true };
+  });
+
   // Buy more accounts: the owner approves a monthly Razorpay payment, and the webhook switches the accounts on
   app.post('/admin/api/zernio/addon', { preHandler: manager }, async (req, reply) => {
     const quantity = Number(((req.body ?? {}) as { quantity?: unknown }).quantity);

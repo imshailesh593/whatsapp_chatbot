@@ -172,6 +172,50 @@ export const listAccounts = (profileId: string) => listAll<ZernioAccount>(`/acco
 /** Removing an account is a background job at Zernio (202); the account disappears within moments */
 export const deleteAccount = (accountId: string) => call<unknown>('DELETE', `/accounts/${encodeURIComponent(accountId)}`);
 
+// ---- posts ----
+export interface ZernioPost {
+  id: string;
+  status: string;
+  content?: string | null;
+  scheduledFor?: string | null;
+  profileId?: string | null;
+  createdAt?: string;
+  platforms?: { platform?: string; accountId?: string; username?: string | null; status?: string; platformPostUrl?: string | null; error?: unknown }[];
+  warnings?: string[];
+}
+
+export interface NewPost {
+  content: string;
+  mediaUrls: string[];
+  destinations: { platform: string; accountId: string }[];
+  profileId: string;
+  /** publish at once, or at this local date and time (YYYY-MM-DDTHH:mm) in `timezone` */
+  scheduledFor?: string;
+  timezone?: string;
+  /** makes a double click or a retry create one post, not two */
+  requestId: string;
+}
+
+const mediaType = (url: string) => (/\.(mp4|mov|m4v|webm|avi|mpeg)(\?|$)/i.test(url) ? 'video' : /\.gif(\?|$)/i.test(url) ? 'gif' : 'image');
+
+export const createPost = (p: NewPost) =>
+  call<ZernioPost>(
+    'POST',
+    '/posts',
+    {
+      content: p.content,
+      profileId: p.profileId,
+      platforms: p.destinations,
+      ...(p.mediaUrls.length ? { mediaItems: p.mediaUrls.map((url) => ({ type: mediaType(url), url })) } : {}),
+      ...(p.scheduledFor ? { scheduledFor: p.scheduledFor, ...(p.timezone ? { timezone: p.timezone } : {}) } : { publishNow: true })
+    },
+    { idempotencyKey: `wappo-post-${p.profileId}-${p.requestId}` }
+  );
+
+export const listPosts = async (profileId: string, limit = 20) => (await call<Page<ZernioPost>>('GET', `/posts?profileId=${encodeURIComponent(profileId)}&sort=created-desc&limit=${limit}`)).data ?? [];
+export const getPost = (id: string) => call<ZernioPost>('GET', `/posts/${encodeURIComponent(id)}`);
+export const deletePost = (id: string) => call<unknown>('DELETE', `/posts/${encodeURIComponent(id)}`);
+
 // ---- webhooks ----
 export const ZERNIO_EVENTS = ['account.connected', 'account.disconnected'];
 
