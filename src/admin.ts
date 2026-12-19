@@ -20,6 +20,7 @@ import {
 import * as zernio from './services/zernio';
 import * as zernioBilling from './services/zernioBilling';
 import * as zernioAddons from './services/zernioAddons';
+import * as zernioInbox from './services/zernioInbox';
 import { ZERNIO_PLATFORMS, zernioConfigured, type ZernioPlatform } from './services/zernio';
 import { createWorkspaceWithOwner } from './lib/workspaces';
 import { handleIncomingMessage } from './services/engine';
@@ -677,6 +678,7 @@ export function registerAdmin(app: FastifyInstance, opts: { getQr: (workspaceId:
       allowed: unlimited ? null : await zernioBilling.allowance(wsId(req)),
       priceInr: policy.priceInr,
       priceUsd: policy.priceUsd,
+      dmEnabled: await zernioInbox.dmEnabled(wsId(req)),
       canBuy: !unlimited && zernioAddons.addonsAvailable() && policy.priceInr > 0,
       addons: await zernioAddons.listAddons(wsId(req))
     };
@@ -725,6 +727,13 @@ export function registerAdmin(app: FastifyInstance, opts: { getQr: (workspaceId:
     }
     await audit(req, 'zernio.disconnect', wsId(req), id);
     return { ok: true };
+  });
+
+  app.post('/admin/api/zernio/dm', { preHandler: manager }, async (req) => {
+    const on = !!((req.body ?? {}) as { enabled?: boolean }).enabled;
+    await zernioInbox.setDmEnabled(wsId(req), on);
+    await audit(req, on ? 'zernio.dm.on' : 'zernio.dm.off', wsId(req));
+    return { enabled: on };
   });
 
   // ---- posting to the connected accounts ----
@@ -835,6 +844,12 @@ export function registerAdmin(app: FastifyInstance, opts: { getQr: (workspaceId:
     if (seenZernioEvents.has(eventId)) return { ok: true, duplicate: true };
     seenZernioEvents.set(eventId, now);
     try {
+      const dm = zernioInbox.parseZernioDm(req.body);
+      if (dm) {
+        const workspaceId = await zernio.workspaceForEvent(zernio.parseZernioEvent(req.body));
+        if (workspaceId) await zernioInbox.handleZernioDm(workspaceId, dm);
+        return { ok: true };
+      }
       const ev = zernio.parseZernioEvent(req.body);
       if (ev.workspaceHint.profileId) zernioAccountCache.delete(ev.workspaceHint.profileId);
       if (ev.type === 'account.connected' || ev.type === 'account.disconnected') {
@@ -899,7 +914,7 @@ export function registerAdmin(app: FastifyInstance, opts: { getQr: (workspaceId:
     const feeInr = Math.round(revenueInr * 0.0236); // Razorpay 2% plus 18% GST on its fee
     const costInr = Math.round(zernioBilling.zernioCostUsd(totalAccounts) * policy.usdInr);
     const economics = { revenueInr, feeInr, costInr, profitInr: revenueInr - feeInr - costInr };
-    return { ...base, policy, economics, totalAccounts, zernioCostUsd: zernioBilling.zernioCostUsd(totalAccounts), keyOk: true, error: '', webhookRegistered: hooks.some((h) => h.url === webhookUrl && h.isActive !== false), clients, orphans };
+    return { ...base, policy, economics, totalAccounts, zernioCostUsd: zernioBilling.zernioCostUsd(totalAccounts), keyOk: true, error: '', webhookRegistered: hooks.some((h) => h.url === webhookUrl && h.isActive !== false && (h.events ?? []).includes('message.received')), clients, orphans };
   };
 
   app.get('/admin/api/super/zernio', { preHandler: superOnly }, async (req) => zernioOverview(req));

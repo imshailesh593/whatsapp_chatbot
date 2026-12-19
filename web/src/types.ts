@@ -419,6 +419,7 @@ export interface ZernioStatus {
   priceInr?: number;
   priceUsd?: number;
   canBuy?: boolean;
+  dmEnabled?: boolean;
   addons?: { id: string; quantity: number; priceInr: number; status: string; renews: string | null; cancelAtPeriodEnd: boolean }[];
 }
 

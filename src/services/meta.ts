@@ -190,7 +190,11 @@ export async function sendSocial(workspaceId: string, to: string, text: string):
   const channel = k.channel;
   const recipient = k.senderId;
   const conn = await prisma.metaConnection.findFirst({ where: { workspaceId, ...(channel === 'ig' ? { igUserId: k.accountId } : { pageId: k.accountId }) } });
-  if (!conn) throw new Error('That Instagram account or Page is not connected for this business any more');
+  if (!conn) {
+    // not a Meta login of ours: the chat may belong to an account connected through Zernio
+    const { sendViaZernio } = await import('./zernioInbox');
+    return sendViaZernio(workspaceId, channel, recipient, text);
+  }
   const token = decryptToken(conn.tokenEnc);
   // a short "typing…" first: it feels like a person (cosmetic, never fatal)
   await graph(`/${conn.pageId}/messages`, { method: 'POST', token, body: { recipient: { id: recipient }, sender_action: 'typing_on' } }).catch(() => undefined);

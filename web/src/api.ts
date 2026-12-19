@@ -73,6 +73,7 @@ export const api = {
   zernioPosts: () => request<{ posts: { id: string; status: string; content: string; scheduledFor: string | null; destinations: { platform: string; name: string; status: string; url: string | null; error: string }[] }[] }>('/admin/api/zernio/posts'),
   zernioPost: (b: { content: string; mediaUrls: string[]; accountIds: string[]; scheduledFor?: string; requestId: string }) => post<{ id: string; status: string; warnings: string[] }>('/admin/api/zernio/posts', b),
   zernioDeletePost: (id: string) => post<{ ok: true }>('/admin/api/zernio/posts/delete', { id }),
+  zernioDm: (enabled: boolean) => post<{ enabled: boolean }>('/admin/api/zernio/dm', { enabled }),
   zernioDisconnect: (accountId: string) => post<{ ok: true }>('/admin/api/zernio/disconnect', { accountId }),
   metaStatus: () => request<MetaStatus>('/admin/api/meta/status'),
   metaConnect: () => request<{ url: string }>('/admin/api/meta/connect'),

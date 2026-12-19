@@ -216,8 +216,12 @@ export const listPosts = async (profileId: string, limit = 20) => (await call<Pa
 export const getPost = (id: string) => call<ZernioPost>('GET', `/posts/${encodeURIComponent(id)}`);
 export const deletePost = (id: string) => call<unknown>('DELETE', `/posts/${encodeURIComponent(id)}`);
 
+// ---- inbox ----
+/** Replies in a conversation (Instagram or Facebook DM) */
+export const sendMessage = (conversationId: string, message: string) => call<unknown>('POST', '/messages', { conversationId, message });
+
 // ---- webhooks ----
-export const ZERNIO_EVENTS = ['account.connected', 'account.disconnected'];
+export const ZERNIO_EVENTS = ['account.connected', 'account.disconnected', 'message.received'];
 
 export interface ZernioWebhook { id: string; name?: string; url: string; events?: string[]; isActive?: boolean }
 

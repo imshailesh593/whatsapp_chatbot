@@ -48,3 +48,16 @@ test('a paid extra account counts until its month (plus grace) is over', () => {
   assert.equal(covered({ status: 'canceled', currentPeriodEnd: new Date(now + day) }, now), true);
   assert.equal(covered({ status: 'canceled', currentPeriodEnd: new Date(now - 1) }, now), false);
 });
+
+import { parseZernioDm } from './zernioInbox';
+test('a customer DM is read from a message.received event, our own replies and other platforms are not', () => {
+  const ev = (over: object = {}) => ({ id: 'e1', event: 'message.received', message: { id: 'm1', conversationId: 'c1', platform: 'instagram', platformMessageId: 'pm1', direction: 'incoming', text: ' hi ', attachments: [], sender: { id: 's1', name: 'Asha' }, ...over }, account: { accountId: 'acc1', profileId: 'p1' } });
+  const dm = parseZernioDm(ev())!;
+  assert.deepEqual([dm.channel, dm.accountId, dm.conversationId, dm.text, dm.name], ['ig', 'acc1', 'c1', 'hi', 'Asha']);
+  assert.equal(parseZernioDm(ev({ platform: 'facebook' }))!.channel, 'fb');
+  assert.equal(parseZernioDm(ev({ direction: 'outgoing' })), null);
+  assert.equal(parseZernioDm(ev({ platform: 'telegram' })), null);
+  assert.equal(parseZernioDm({ ...ev(), event: 'account.connected' }), null);
+  assert.equal(parseZernioDm(ev({ text: '', attachments: [{ type: 'image' }] }))!.media, true);
+  assert.equal(parseZernioDm(ev({ metadata: { standby: true } }))!.standby, true);
+});

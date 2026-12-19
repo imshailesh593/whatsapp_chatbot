@@ -89,6 +89,12 @@ export default function ZernioLink() {
           ))}
         </ul>
       ) : <p className="mt-4 text-[12.5px] text-muted">Nothing connected yet.</p>}
+      {status.accounts.some((a) => a.platform === 'instagram' || a.platform === 'facebook') && (
+        <label className="mt-4 flex items-start gap-2 text-xs text-fg2 cursor-pointer">
+          <input type="checkbox" className="mt-0.5" checked={!!status.dmEnabled} disabled={!!busy} onChange={(e) => run('dm', async () => { await api.zernioDm(e.target.checked); await load(true); })} />
+          <span><strong className="text-fg">Let the bot answer Instagram and Facebook messages</strong><br />Customers who message these accounts get the same replies, lead questions and hand-over to your team as on WhatsApp.</span>
+        </label>
+      )}
       {status.accounts.length > 0 && <ZernioPosts accounts={status.accounts} />}
     </div>
   );
