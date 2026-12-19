@@ -8,6 +8,7 @@ import type { AdminUser, AffiliateAdmin, CouponInfo, PaymentsSetup, PlatformSett
 import Platform from './Platform';
 import { AppShell, ThemeToggle, type NavGroup } from './ui';
 import { KeysCard, PlanEditor } from './PlanSettings';
+import ZernioAdmin from './ZernioAdmin';
 
 type View = 'dashboard' | 'clients' | 'subscriptions' | 'payments' | 'plans' | 'coupons' | 'affiliates' | 'audit' | 'settings';
 
@@ -549,6 +550,7 @@ function PlatformSettings() {
         </div>
       )}
       <KeysCard />
+      <ZernioAdmin />
       <PaymentsSetupCard />
       <p className="text-xs text-muted flex items-center space-x-1.5"><FileText className="w-3.5 h-3.5" /><span>Every change here is written to the audit log.</span></p>
     </div>

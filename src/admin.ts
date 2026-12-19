@@ -17,7 +17,9 @@ import {
   verifyAgainstDummy,
   verifyPassword
 } from './lib/auth';
-import { ZERNIO_PLATFORMS, connectLink as zernioConnectLink, deleteAccount as zernioDelete, ensureProfile as ensureZernioProfile, listAccounts as zernioAccounts, zernioConfigured, type ZernioPlatform } from './services/zernio';
+import * as zernio from './services/zernio';
+import * as zernioBilling from './services/zernioBilling';
+import { ZERNIO_PLATFORMS, zernioConfigured, type ZernioPlatform } from './services/zernio';
 import { createWorkspaceWithOwner } from './lib/workspaces';
 import { handleIncomingMessage } from './services/engine';
 import { clearSimHistory } from './services/aiChat';
@@ -638,19 +640,36 @@ export function registerAdmin(app: FastifyInstance, opts: { getQr: (workspaceId:
     return reply.status(200).send('EVENT_RECEIVED');
   });
 
-  // ---- Zernio: connect other social accounts (Instagram, LinkedIn, YouTube, TikTok ...) ----
+  // ---- Zernio: connect other social accounts (Instagram, LinkedIn, YouTube, TikTok ...), API v2 ----
+  // All clients share one Zernio rate budget (600 requests a minute), so the account list is cached for 30 seconds
+  const zernioAccountCache = new Map<string, { at: number; rows: zernio.ZernioAccount[] }>();
+  const cachedZernioAccounts = async (profileId: string, fresh = false) => {
+    const hit = zernioAccountCache.get(profileId);
+    if (!fresh && hit && Date.now() - hit.at < 30_000) return hit.rows;
+    const rows = await zernio.listAccounts(profileId);
+    zernioAccountCache.set(profileId, { at: Date.now(), rows });
+    return rows;
+  };
   app.get('/admin/api/zernio/status', { preHandler: guard }, async (req) => {
     if (!zernioConfigured()) return { configured: false, platforms: [], accounts: [] };
-    const ws = await prisma.workspace.findUniqueOrThrow({ where: { id: wsId(req) }, select: { zernioProfileId: true } });
-    let accounts: { id: string; platform: string; name: string; active: boolean }[] = [];
+    const ws = await prisma.workspace.findUniqueOrThrow({ where: { id: wsId(req) }, select: { zernioProfileId: true, plan: true } });
+    let accounts: { id: string; platform: string; name: string; active: boolean; needsReconnect: boolean }[] = [];
     if (ws.zernioProfileId) {
       try {
-        accounts = (await zernioAccounts(ws.zernioProfileId)).accounts
-          .filter((a) => a.profileId === ws.zernioProfileId)
-          .map((a) => ({ id: a._id, platform: a.platform, name: a.displayName || a.username || a.platform, active: a.isActive !== false }));
+        accounts = (await cachedZernioAccounts(ws.zernioProfileId, (req.query as any)?.fresh === '1'))
+          .filter((a) => !a.profileId || a.profileId === ws.zernioProfileId)
+          .map((a) => ({
+            id: a.id,
+            platform: a.platform,
+            name: a.displayName || a.username || a.platform,
+            active: a.isActive !== false && a.isEnabled !== false,
+            needsReconnect: !!a.needsReconnection
+          }));
       } catch (e) { console.error('[zernio] list failed:', (e as Error).message); }
     }
-    return { configured: true, platforms: ZERNIO_PLATFORMS, accounts };
+    const policy = await zernioBilling.getPolicy();
+    const unlimited = ws.plan === 'internal';
+    return { configured: true, platforms: ZERNIO_PLATFORMS, accounts, allowed: unlimited ? null : await zernioBilling.allowance(wsId(req)), priceInr: policy.priceInr, priceUsd: policy.priceUsd };
   });
 
   app.post('/admin/api/zernio/connect', { preHandler: manager }, async (req, reply) => {
@@ -658,13 +677,25 @@ export function registerAdmin(app: FastifyInstance, opts: { getQr: (workspaceId:
     const platform = String(((req.body ?? {}) as { platform?: string }).platform ?? '') as ZernioPlatform;
     if (!ZERNIO_PLATFORMS.includes(platform)) return reply.status(400).send({ error: 'Unknown platform' });
     try {
-      const ws = await prisma.workspace.findUniqueOrThrow({ where: { id: wsId(req) }, select: { businessName: true } });
-      const profileId = await ensureZernioProfile(wsId(req), ws.businessName);
-      const link = await zernioConnectLink(platform, profileId, `${publicUrl(req)}/admin/?zernio=connected`);
-      return { url: link.authUrl };
+      const ws = await prisma.workspace.findUniqueOrThrow({ where: { id: wsId(req) }, select: { businessName: true, plan: true } });
+      const profileId = await zernio.ensureProfile(wsId(req));
+      // clients pay per connected account: stop at what they have bought
+      if (ws.plan !== 'internal') {
+        const allowed = await zernioBilling.allowance(wsId(req));
+        const have = (await zernio.listAccounts(profileId)).length;
+        if (have >= allowed) {
+          const policy = await zernioBilling.getPolicy();
+          return reply.status(402).send({ error: `You have used all ${allowed} connected account${allowed === 1 ? '' : 's'}. Each extra account is ${policy.priceInr ? `₹${policy.priceInr}` : 'charged'} a month: contact us to add more.` });
+        }
+      }
+      const c = await zernio.createConnection(platform, profileId, `${publicUrl(req)}/admin/?zernio=connected`, ws.businessName);
+      if (c.status === 'connected') return { connected: true };
+      if (!c.authUrl) return reply.status(502).send({ error: 'Zernio did not return a sign-in link. Please try again.' });
+      return { url: c.authUrl };
     } catch (e) {
       console.error('[zernio] connect failed:', (e as Error).message);
-      return reply.status(502).send({ error: 'Could not start the connection. Please try again.' });
+      const known = e instanceof zernio.ZernioError && [402, 403].includes(e.status);
+      return reply.status(502).send({ error: known ? 'The connection service needs attention on our side. Please contact support.' : 'Could not start the connection. Please try again.' });
     }
   });
 
@@ -674,9 +705,10 @@ export function registerAdmin(app: FastifyInstance, opts: { getQr: (workspaceId:
     if (!id || !ws.zernioProfileId) return reply.status(404).send({ error: 'Account not found' });
     try {
       // only accounts that belong to this business's own profile can be removed
-      const mine = (await zernioAccounts(ws.zernioProfileId)).accounts.some((a) => a._id === id && a.profileId === ws.zernioProfileId);
+      const mine = (await zernio.listAccounts(ws.zernioProfileId)).some((a) => a.id === id && (!a.profileId || a.profileId === ws.zernioProfileId));
       if (!mine) return reply.status(404).send({ error: 'Account not found' });
-      await zernioDelete(id);
+      await zernio.deleteAccount(id);
+      zernioAccountCache.delete(ws.zernioProfileId);
     } catch (e) {
       console.error('[zernio] disconnect failed:', (e as Error).message);
       return reply.status(502).send({ error: 'Could not disconnect. Please try again.' });
@@ -684,6 +716,143 @@ export function registerAdmin(app: FastifyInstance, opts: { getQr: (workspaceId:
     await audit(req, 'zernio.disconnect', wsId(req), id);
     return { ok: true };
   });
+
+  // Zernio posts here when an account is connected or drops. Signed (Standard Webhooks) and delivered at least once.
+  const seenZernioEvents = new Map<string, number>();
+  app.post('/webhooks/zernio', async (req, reply) => {
+    if (!zernio.verifyZernioSignature((req as any).rawBody ?? '', req.headers)) return reply.status(401).send({ error: 'bad signature' });
+    const eventId = String(req.headers['webhook-id'] ?? '');
+    const now = Date.now();
+    for (const [k, t] of seenZernioEvents) if (now - t > 10 * 60_000) seenZernioEvents.delete(k);
+    if (seenZernioEvents.has(eventId)) return { ok: true, duplicate: true };
+    seenZernioEvents.set(eventId, now);
+    try {
+      const ev = zernio.parseZernioEvent(req.body);
+      if (ev.workspaceHint.profileId) zernioAccountCache.delete(ev.workspaceHint.profileId);
+      if (ev.type === 'account.connected' || ev.type === 'account.disconnected') {
+        const workspaceId = await zernio.workspaceForEvent(ev);
+        const who = ev.account.displayName || ev.account.username || ev.account.id || '';
+        if (workspaceId) {
+          const action = ev.type === 'account.connected' ? 'zernio.connected' : ev.account.intentional === false ? 'zernio.dropped' : 'zernio.disconnected';
+          await prisma.auditLog.create({ data: { actor: 'zernio', action, workspaceId, detail: `${ev.account.platform ?? ''} ${who} ${ev.account.reason ?? ''}`.trim().slice(0, 300) } });
+        } else {
+          console.warn('[zernio webhook] event for an unknown profile', JSON.stringify(ev.workspaceHint));
+        }
+      }
+    } catch (e) {
+      console.error('[zernio webhook]', (e as Error).message);
+    }
+    return { ok: true };
+  });
+
+  // ---- Zernio, platform admin: key check, webhook set-up and the client mapping table ----
+  const zernioOverview = async (req: FastifyRequest) => {
+    const webhookUrl = `${publicUrl(req)}/webhooks/zernio`;
+    const base = { configured: zernioConfigured(), webhookUrl, webhookSecretSet: !!process.env.ZERNIO_WEBHOOK_SECRET };
+    if (!base.configured) return { ...base, keyOk: false, error: '', webhookRegistered: false, clients: [], orphans: [] };
+    let profiles: zernio.ZernioProfile[] = [];
+    let hooks: zernio.ZernioWebhook[] = [];
+    try {
+      profiles = await zernio.listProfiles(true);
+    } catch (e) {
+      return { ...base, keyOk: false, error: (e as Error).message, webhookRegistered: false, clients: [], orphans: [] };
+    }
+    try { hooks = await zernio.listWebhooks(); } catch { /* the key may not be allowed to read webhooks */ }
+    const rows = await prisma.workspace.findMany({ orderBy: { createdAt: 'desc' }, select: { id: true, businessName: true, zernioProfileId: true } });
+    const byId = new Map(profiles.map((p) => [p.id, p]));
+    const byExternal = new Map(profiles.filter((p) => p.externalId).map((p) => [p.externalId as string, p]));
+    const extras = await zernioBilling.getExtras();
+    const policy = await zernioBilling.getPolicy();
+    const clients = rows.map((w) => {
+      const stored = w.zernioProfileId ? byId.get(w.zernioProfileId) : undefined;
+      const found = byExternal.get(w.id);
+      // ok: mapped to its own profile; relink: a profile for this client exists but is not the stored one (or the stored one is gone)
+      let state: 'ok' | 'unmapped' | 'relink' | 'conflict' = 'unmapped';
+      if (stored) state = !stored.externalId || stored.externalId === w.id ? 'ok' : 'conflict';
+      else if (found || w.zernioProfileId) state = 'relink';
+      const p = stored ?? found;
+      return { id: w.id, businessName: w.businessName, profileId: w.zernioProfileId, state, accounts: p?.accountCount ?? 0, accountNames: p?.accountUsernames ?? [], extra: extras[w.id] ?? 0, allowed: policy.included + (extras[w.id] ?? 0) };
+    });
+    const known = new Set(rows.map((w) => w.id));
+    const mapped = new Set(rows.map((w) => w.zernioProfileId).filter(Boolean) as string[]);
+    const orphans = profiles
+      .filter((p) => !p.isDefault && !mapped.has(p.id) && !(p.externalId && known.has(p.externalId)))
+      .map((p) => ({ id: p.id, name: p.name, externalId: p.externalId ?? null, accounts: p.accountCount ?? 0 }));
+    const totalAccounts = profiles.reduce((n, p) => n + (p.accountCount ?? 0), 0);
+    return { ...base, policy, totalAccounts, zernioCostUsd: zernioBilling.zernioCostUsd(totalAccounts), keyOk: true, error: '', webhookRegistered: hooks.some((h) => h.url === webhookUrl && h.isActive !== false), clients, orphans };
+  };
+
+  app.get('/admin/api/super/zernio', { preHandler: superOnly }, async (req) => zernioOverview(req));
+
+  // Maps one client, or every client that has none yet (workspaceId "all")
+  app.post('/admin/api/super/zernio/map', { preHandler: superOnly }, async (req, reply) => {
+    if (!zernioConfigured()) return reply.status(400).send({ error: 'Save the Zernio API key first.' });
+    const id = String(((req.body ?? {}) as { workspaceId?: string }).workspaceId ?? '');
+    const ids = id === 'all' ? (await prisma.workspace.findMany({ where: { zernioProfileId: '' }, select: { id: true } })).map((w) => w.id) : [id];
+    const done: string[] = [];
+    const failed: string[] = [];
+    for (const w of ids) {
+      try {
+        const r = await zernio.mapWorkspace(w);
+        done.push(`${w}:${r.how}`);
+      } catch (e) {
+        failed.push(`${w}: ${(e as Error).message}`);
+        if (e instanceof zernio.ZernioError && [401, 403].includes(e.status)) break; // key or plan problem: stop, do not hammer
+      }
+    }
+    await audit(req, 'zernio.map', id === 'all' ? null : id, `${done.length} mapped, ${failed.length} failed`);
+    return { mapped: done.length, failed };
+  });
+
+  app.put('/admin/api/super/zernio/policy', { preHandler: superOnly }, async (req, reply) => {
+    try {
+      const p = await zernioBilling.setPolicy((req.body ?? {}) as any);
+      await audit(req, 'zernio.policy', null, JSON.stringify(p));
+    } catch (e) {
+      return reply.status(400).send({ error: (e as Error).message });
+    }
+    return zernioOverview(req);
+  });
+
+  app.put('/admin/api/super/zernio/extra', { preHandler: superOnly }, async (req, reply) => {
+    const b = (req.body ?? {}) as { workspaceId?: string; extra?: unknown };
+    if (!(await prisma.workspace.findUnique({ where: { id: String(b.workspaceId ?? '') }, select: { id: true } }))) return reply.status(404).send({ error: 'Client not found' });
+    try {
+      const n = await zernioBilling.setExtra(String(b.workspaceId), b.extra);
+      await audit(req, 'zernio.extra', String(b.workspaceId), `${n} extra accounts`);
+    } catch (e) {
+      return reply.status(400).send({ error: (e as Error).message });
+    }
+    return zernioOverview(req);
+  });
+
+  // Forget the stored profile (the profile itself stays at Zernio, and is found again by its externalId)
+  app.post('/admin/api/super/zernio/unlink', { preHandler: superOnly }, async (req, reply) => {
+    const id = String(((req.body ?? {}) as { workspaceId?: string }).workspaceId ?? '');
+    const r = await prisma.workspace.updateMany({ where: { id }, data: { zernioProfileId: '' } });
+    if (!r.count) return reply.status(404).send({ error: 'Client not found' });
+    await audit(req, 'zernio.unlink', id);
+    return { ok: true };
+  });
+
+  // Registers Wappo's address with Zernio and keeps the new signing secret
+  app.post('/admin/api/super/zernio/webhook', { preHandler: superOnly }, async (req, reply) => {
+    if (!zernioConfigured()) return reply.status(400).send({ error: 'Save the Zernio API key first.' });
+    const url = `${publicUrl(req)}/webhooks/zernio`;
+    try {
+      // replace an earlier registration of the same address, so Zernio does not post every event twice
+      for (const h of (await zernio.listWebhooks()).filter((x) => x.url === url)) await zernio.deleteWebhook(h.id).catch(() => undefined);
+      const secret = 'whsec_' + crypto.randomBytes(32).toString('base64');
+      await zernio.createWebhook({ name: 'Wappo', url, events: zernio.ZERNIO_EVENTS, secret });
+      await saveRuntimeConfig({ ZERNIO_WEBHOOK_SECRET: secret });
+    } catch (e) {
+      console.error('[zernio] webhook registration failed:', (e as Error).message);
+      return reply.status(502).send({ error: `Zernio refused: ${(e as Error).message}` });
+    }
+    await audit(req, 'zernio.webhook', null, url);
+    return zernioOverview(req);
+  });
+
 
   app.get('/admin/api/meta/status', { preHandler: guard }, async (req) => metaStatus(wsId(req)));
 

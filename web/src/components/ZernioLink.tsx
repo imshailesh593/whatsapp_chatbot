@@ -12,8 +12,8 @@ export default function ZernioLink() {
   const [error, setError] = useState('');
   const [note, setNote] = useState('');
 
-  const load = useCallback(async () => {
-    try { setStatus(await api.zernioStatus()); } catch (err) { setError((err as Error).message); }
+  const load = useCallback(async (fresh = false) => {
+    try { setStatus(await api.zernioStatus(fresh)); } catch (err) { setError((err as Error).message); }
   }, []);
   useEffect(() => { load(); }, [load]);
 
@@ -23,14 +23,14 @@ export default function ZernioLink() {
     if (!q.get('zernio')) return;
     setNote('Account connected.');
     window.history.replaceState(null, '', window.location.pathname + window.location.hash);
-    load();
+    load(true);
   }, [load]);
 
   async function run(key: string, fn: () => Promise<unknown>) {
     setBusy(key); setError(''); setNote('');
     try { await fn(); } catch (err) { setError((err as Error).message); } finally { setBusy(''); }
   }
-  const connect = (p: string) => run(`c-${p}`, async () => { window.location.href = (await api.zernioConnect(p)).url; });
+  const connect = (p: string) => run(`c-${p}`, async () => { const r = await api.zernioConnect(p); if (r.url) window.location.href = r.url; else { setNote('Account connected.'); await load(); } });
   const disconnect = (id: string, name: string) => {
     if (!window.confirm(`Disconnect ${name}?`)) return;
     run(`d-${id}`, async () => { await api.zernioDisconnect(id); setNote('Disconnected.'); await load(); });
@@ -42,7 +42,7 @@ export default function ZernioLink() {
   return (
     <div className="bg-card border border-line rounded-2xl p-5 shadow-lg">
       <h3 className="font-bold text-fg text-base flex items-center gap-2"><Share2 className="w-4 h-4 text-brand-text" /><span>More social accounts</span></h3>
-      <p className="mt-1 text-xs text-muted max-w-xl">Connect your other accounts to this business. You will sign in on the platform's own page and choose what to share.</p>
+      <p className="mt-1 text-xs text-muted max-w-xl">Connect your other accounts to this business. You will sign in on the platform's own page and choose what to share.{status.allowed != null && <> You are using <strong>{status.accounts.length}</strong> of <strong>{status.allowed}</strong> accounts in your plan{status.priceInr ? <>; each extra account is ₹{status.priceInr} a month (${status.priceUsd} outside India)</> : null}.</>}</p>
       <div className="mt-4 flex flex-wrap gap-2">
         {status.platforms.map((p) => (
           <button key={p} onClick={() => connect(p)} disabled={!!busy} className="px-3 py-1.5 bg-subtle hover:bg-subtle border border-line-strong text-fg text-xs font-semibold rounded-lg disabled:opacity-40 flex items-center gap-1.5">
@@ -56,7 +56,7 @@ export default function ZernioLink() {
         <ul className="mt-4 divide-y divide-line border border-line rounded-xl">
           {status.accounts.map((a) => (
             <li key={a.id} className="p-3 flex items-center justify-between gap-2">
-              <div className="min-w-0 text-sm text-fg"><span className="font-semibold">{LABEL[a.platform] ?? a.platform}</span><span className="text-muted"> · {a.name}</span>{!a.active && <span className="ml-2 text-[12px] text-warn">needs reconnecting</span>}</div>
+              <div className="min-w-0 text-sm text-fg"><span className="font-semibold">{LABEL[a.platform] ?? a.platform}</span><span className="text-muted"> · {a.name}</span>{(!a.active || a.needsReconnect) && <span className="ml-2 text-[12px] text-warn">needs reconnecting</span>}</div>
               <button onClick={() => disconnect(a.id, a.name)} disabled={!!busy} className="text-xs text-muted hover:text-danger flex items-center gap-1 disabled:opacity-40"><Unplug className="w-3.5 h-3.5" />Disconnect</button>
             </li>
           ))}

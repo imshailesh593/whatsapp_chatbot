@@ -413,7 +413,25 @@ export interface PricingLeadRow {
 export interface ZernioStatus {
   configured: boolean;
   platforms: string[];
-  accounts: { id: string; platform: string; name: string; active: boolean }[];
+  accounts: { id: string; platform: string; name: string; active: boolean; needsReconnect?: boolean }[];
+  /** Accounts this business may connect (null = no limit) */
+  allowed?: number | null;
+  priceInr?: number;
+  priceUsd?: number;
+}
+
+export interface ZernioAdminInfo {
+  configured: boolean;
+  keyOk: boolean;
+  error: string;
+  webhookUrl: string;
+  webhookSecretSet: boolean;
+  webhookRegistered: boolean;
+  policy?: { included: number; priceInr: number; priceUsd: number };
+  totalAccounts?: number;
+  zernioCostUsd?: number;
+  clients: { id: string; businessName: string; profileId: string; state: 'ok' | 'unmapped' | 'relink' | 'conflict'; accounts: number; accountNames: string[]; extra: number; allowed: number }[];
+  orphans: { id: string; name: string; externalId: string | null; accounts: number }[];
 }
 
 export interface MetaStatus {

@@ -17,7 +17,7 @@ export async function createWorkspaceWithOwner(opts: { businessName: string; ema
   let slug = base;
   for (let n = 2; await prisma.workspace.findUnique({ where: { slug } }); n++) slug = `${base}-${n}`;
   const passwordHash = await hashPassword(opts.password);
-  return prisma.workspace.create({
+  const created = await prisma.workspace.create({
     data: {
       slug,
       name: opts.businessName,
@@ -29,4 +29,9 @@ export async function createWorkspaceWithOwner(opts: { businessName: string; ema
     },
     include: { adminUsers: true }
   });
+  // Zernio profiles are unlimited and free, so every new client gets theirs straight away (best effort: connecting later repairs it)
+  if (process.env.ZERNIO_API_KEY) {
+    void import('../services/zernio').then((z) => z.mapWorkspace(created.id)).catch((e) => console.warn('[zernio] could not map new client:', (e as Error).message));
+  }
+  return created;
 }

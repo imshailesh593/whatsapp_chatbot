@@ -1,4 +1,4 @@
-import type { CommentEvent, CommentSettings, MetaStatus, PricingLeadRow, ZernioStatus, ConfigInfo, PaymentsSetup, AffiliateAdmin, ReferralInfo, CalendarInfo, CouponInfo, PlatformSettingsInfo, AuditEntry, PlatformDetail, PlatformOverview, LeadEventInfo, AnalyticsData, ApiKeyInfo, IntegrationsInfo, WebhookInfo, BroadcastInfo, StageDef, BillingInfo, AdminRow, AdminUser, ChatMessage, ChatTurn, Contact, Draft, Overview, PatchBody, PlatformWorkspace, ServiceDef, TemplateInfo, WaSnapshot, Workspace } from './types';
+import type { CommentEvent, CommentSettings, MetaStatus, PricingLeadRow, ZernioStatus, ZernioAdminInfo, ConfigInfo, PaymentsSetup, AffiliateAdmin, ReferralInfo, CalendarInfo, CouponInfo, PlatformSettingsInfo, AuditEntry, PlatformDetail, PlatformOverview, LeadEventInfo, AnalyticsData, ApiKeyInfo, IntegrationsInfo, WebhookInfo, BroadcastInfo, StageDef, BillingInfo, AdminRow, AdminUser, ChatMessage, ChatTurn, Contact, Draft, Overview, PatchBody, PlatformWorkspace, ServiceDef, TemplateInfo, WaSnapshot, Workspace } from './types';
 
 export class UnauthorizedError extends Error {}
 
@@ -66,8 +66,8 @@ export const api = {
   leadEvents: (phone: string) => request<{ events: LeadEventInfo[] }>(`/admin/api/contacts/${encodeURIComponent(phone)}/events`).then((r) => r.events),
   alertInfo: () => request<{ emailAvailable: boolean; whatsappReady: boolean }>('/admin/api/alerts'),
   testAlert: () => post<{ whatsapp: string; email: string }>('/admin/api/alerts/test', {}),
-  zernioStatus: () => request<ZernioStatus>('/admin/api/zernio/status'),
-  zernioConnect: (platform: string) => post<{ url: string }>('/admin/api/zernio/connect', { platform }),
+  zernioStatus: (fresh = false) => request<ZernioStatus>('/admin/api/zernio/status' + (fresh ? '?fresh=1' : '')),
+  zernioConnect: (platform: string) => post<{ url?: string; connected?: boolean }>('/admin/api/zernio/connect', { platform }),
   zernioDisconnect: (accountId: string) => post<{ ok: true }>('/admin/api/zernio/disconnect', { accountId }),
   metaStatus: () => request<MetaStatus>('/admin/api/meta/status'),
   metaConnect: () => request<{ url: string }>('/admin/api/meta/connect'),
@@ -100,6 +100,12 @@ export const api = {
   platformPayments: () => request<{ payments: { id: string; business: string; provider: string; plan: string; amount: number; currency: string; status: string; at: string }[] }>('/admin/api/super/payments').then((r) => r.payments),
   platformPlans: () => request<{ plans: { id: string; name: string; blurb: string; price: { INR: number; USD: number }; yearlyUSD: number; yearlyINR: number; limits: { conversations: number; aiReplies: number; seats: number; broadcasts: number }; integrations: boolean; clients: number }[]; internal: number }>('/admin/api/super/plans'),
   platformSettings: () => request<PlatformSettingsInfo>('/admin/api/super/settings'),
+  zernioAdmin: () => request<ZernioAdminInfo>('/admin/api/super/zernio'),
+  zernioMap: (workspaceId: string) => post<{ mapped: number; failed: string[] }>('/admin/api/super/zernio/map', { workspaceId }),
+  zernioUnlink: (workspaceId: string) => post<{ ok: true }>('/admin/api/super/zernio/unlink', { workspaceId }),
+  zernioRegisterWebhook: () => post<ZernioAdminInfo>('/admin/api/super/zernio/webhook', {}),
+  zernioPolicy: (p: { included: number; priceInr: number; priceUsd: number }) => request<ZernioAdminInfo>('/admin/api/super/zernio/policy', { method: 'PUT', body: JSON.stringify(p) }),
+  zernioExtra: (workspaceId: string, extra: number) => request<ZernioAdminInfo>('/admin/api/super/zernio/extra', { method: 'PUT', body: JSON.stringify({ workspaceId, extra }) }),
   platformConfig: () => request<ConfigInfo>('/admin/api/super/config'),
   platformSaveConfig: (values: Record<string, string>) => request<ConfigInfo>('/admin/api/super/config', { method: 'PUT', body: JSON.stringify({ values }) }),
   platformWebhookSecret: () => post<{ secret: string }>('/admin/api/super/razorpay/webhook-secret', {}),
