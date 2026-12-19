@@ -36,3 +36,15 @@ test('Zernio cost follows the graduated ladder', () => {
   assert.equal(zernioCostUsd(100), 318);
   assert.equal(zernioCostUsd(1000), 1218);
 });
+
+import { covered } from './zernioAddons';
+test('a paid extra account counts until its month (plus grace) is over', () => {
+  const now = Date.now();
+  const day = 86_400_000;
+  assert.equal(covered({ status: 'pending', currentPeriodEnd: null }, now), false);
+  assert.equal(covered({ status: 'active', currentPeriodEnd: new Date(now + day) }, now), true);
+  assert.equal(covered({ status: 'active', currentPeriodEnd: new Date(now - 2 * day) }, now), true); // late renewal, grace
+  assert.equal(covered({ status: 'past_due', currentPeriodEnd: new Date(now - 5 * day) }, now), false);
+  assert.equal(covered({ status: 'canceled', currentPeriodEnd: new Date(now + day) }, now), true);
+  assert.equal(covered({ status: 'canceled', currentPeriodEnd: new Date(now - 1) }, now), false);
+});

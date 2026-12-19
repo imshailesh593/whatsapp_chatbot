@@ -11,6 +11,7 @@ export default function ZernioLink() {
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [note, setNote] = useState('');
+  const [qty, setQty] = useState('1');
 
   const load = useCallback(async (fresh = false) => {
     try { setStatus(await api.zernioStatus(fresh)); } catch (err) { setError((err as Error).message); }
@@ -36,6 +37,12 @@ export default function ZernioLink() {
     run(`d-${id}`, async () => { await api.zernioDisconnect(id); setNote('Disconnected.'); await load(); });
   };
 
+  const buy = () => run('buy', async () => { window.location.href = (await api.zernioBuy(Number(qty))).url; });
+  const cancelAddon = (id: string) => {
+    if (!window.confirm('Stop renewing these accounts? They keep working until the month you have paid for ends.')) return;
+    run(`a-${id}`, async () => { await api.zernioCancelAddon(id); setNote('Cancelled. The accounts stay until the paid month ends.'); await load(true); });
+  };
+
   if (!status) return <div className="bg-card border border-line rounded-2xl p-5 text-xs text-muted">{error || 'Loading…'}</div>;
   if (!status.configured) return null;
 
@@ -52,6 +59,25 @@ export default function ZernioLink() {
       </div>
       {error && <p className="mt-3 text-xs text-danger">{error}</p>}
       {note && <p className="mt-3 text-xs text-brand-text">{note}</p>}
+      {status.canBuy && (
+        <div className="mt-4 flex flex-wrap items-center gap-2 text-xs text-fg2">
+          <span>Need more accounts?</span>
+          <input type="number" min={1} max={50} value={qty} onChange={(e) => setQty(e.target.value)} className="w-16 border border-line-strong rounded-lg px-2 py-1 text-sm" />
+          <button onClick={buy} disabled={!!busy} className="px-3 py-1.5 bg-brand hover:bg-brand-strong text-on-brand text-xs font-semibold rounded-lg disabled:opacity-40 flex items-center gap-1.5">
+            {busy === 'buy' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}<span>Add for ₹{(Number(qty) || 0) * (status.priceInr ?? 0)} a month</span>
+          </button>
+        </div>
+      )}
+      {status.addons && status.addons.length > 0 && (
+        <ul className="mt-3 text-xs text-fg2 space-y-1">
+          {status.addons.map((a) => (
+            <li key={a.id} className="flex items-center justify-between gap-2">
+              <span>{a.quantity} extra account{a.quantity === 1 ? '' : 's'} · ₹{a.quantity * a.priceInr} a month{a.status === 'past_due' ? ' · payment failed' : ''}{a.renews ? ` · ${a.cancelAtPeriodEnd ? 'ends' : 'renews'} ${new Date(a.renews).toLocaleDateString()}` : ''}</span>
+              {!a.cancelAtPeriodEnd && <button onClick={() => cancelAddon(a.id)} disabled={!!busy} className="text-muted hover:text-danger">Stop renewing</button>}
+            </li>
+          ))}
+        </ul>
+      )}
       {status.accounts.length > 0 ? (
         <ul className="mt-4 divide-y divide-line border border-line rounded-xl">
           {status.accounts.map((a) => (

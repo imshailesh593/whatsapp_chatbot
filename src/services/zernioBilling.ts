@@ -48,10 +48,10 @@ export async function setExtra(workspaceId: string, extra: unknown): Promise<num
   return n;
 }
 
-/** How many accounts this client may have connected at once */
+/** How many accounts this client may have connected at once: the included ones, any the operator granted, and the ones they pay for */
 export async function allowance(workspaceId: string): Promise<number> {
-  const [policy, extras] = await Promise.all([getPolicy(), getExtras()]);
-  return policy.included + (extras[workspaceId] ?? 0);
+  const [policy, extras, paid] = await Promise.all([getPolicy(), getExtras(), import('./zernioAddons').then((m) => m.paidExtras(workspaceId))]);
+  return policy.included + (extras[workspaceId] ?? 0) + paid;
 }
 
 /** What Zernio bills Wappo a month for this many connected accounts in total, in US dollars */

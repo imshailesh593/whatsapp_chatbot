@@ -64,7 +64,7 @@ export default function ZernioAdmin() {
             </p>
             <div className="mt-2 flex flex-wrap items-end gap-3 text-xs text-fg2">
               <label>Accounts included for every client<br /><input className={input} type="number" min={0} value={pol.included} onChange={(e) => setPol({ ...pol, included: e.target.value })} /></label>
-              <label>Price per extra account, ₹ / month<br /><input className={input} type="number" min={0} value={pol.priceInr} onChange={(e) => setPol({ ...pol, priceInr: e.target.value })} /></label>
+              <label>Price per extra account, ₹ / month (billed by Razorpay)<br /><input className={input} type="number" min={0} value={pol.priceInr} onChange={(e) => setPol({ ...pol, priceInr: e.target.value })} /></label>
               <label>Same in $ (clients outside India)<br /><input className={input} type="number" min={0} value={pol.priceUsd} onChange={(e) => setPol({ ...pol, priceUsd: e.target.value })} /></label>
               <button className={btn} disabled={!!busy} onClick={() => act('policy', async () => { apply(await api.zernioPolicy({ included: Number(pol.included), priceInr: Number(pol.priceInr), priceUsd: Number(pol.priceUsd) })); return 'Saved.'; })}>Save</button>
             </div>
@@ -80,7 +80,7 @@ export default function ZernioAdmin() {
             <p className="text-xs text-muted mt-1">A client is mapped automatically the first time they press Connect. Use these buttons to do it ahead of time, or to repair a client whose profile went missing.</p>
             <div className="mt-2 overflow-x-auto">
               <table className="w-full text-sm">
-                <thead><tr className="text-left text-xs text-muted"><th className="py-1 pr-3">Client</th><th className="pr-3">Mapping</th><th className="pr-3">Connected</th><th className="pr-3">Extra accounts sold</th><th /></tr></thead>
+                <thead><tr className="text-left text-xs text-muted"><th className="py-1 pr-3">Client</th><th className="pr-3">Mapping</th><th className="pr-3">Connected</th><th className="pr-3">Extra accounts granted free</th><th className="pr-3">Paid</th><th /></tr></thead>
                 <tbody>
                   {d.clients.map((c) => (
                     <tr key={c.id} className="border-t border-line">
@@ -93,6 +93,7 @@ export default function ZernioAdmin() {
                           <button className={btn2} disabled={!!busy} onClick={() => act('extra', async () => { apply(await api.zernioExtra(c.id, Number(extras[c.id]))); setExtras((x) => { const { [c.id]: _, ...rest } = x; return rest; }); return 'Saved.'; })}>Save</button>
                         )}
                       </td>
+                      <td className="pr-3 text-fg2">{c.paid}</td>
                       <td className="text-right space-x-2 whitespace-nowrap">
                         {c.state !== 'ok' && <button className={btn2} disabled={!!busy} onClick={() => act('map', async () => { const r = await api.zernioMap(c.id); return r.failed.length ? r.failed[0] : 'Mapped.'; })}>{c.state === 'unmapped' ? 'Map' : 'Repair'}</button>}
                         {c.profileId && <button className="text-xs text-muted hover:text-danger" disabled={!!busy} onClick={() => window.confirm(`Forget ${c.businessName}'s profile link? The profile stays at Zernio and is found again by its client id.`) && act('unlink', async () => { await api.zernioUnlink(c.id); return 'Link removed.'; })}>Unlink</button>}

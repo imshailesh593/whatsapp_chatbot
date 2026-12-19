@@ -418,6 +418,8 @@ export interface ZernioStatus {
   allowed?: number | null;
   priceInr?: number;
   priceUsd?: number;
+  canBuy?: boolean;
+  addons?: { id: string; quantity: number; priceInr: number; status: string; renews: string | null; cancelAtPeriodEnd: boolean }[];
 }
 
 export interface ZernioAdminInfo {
@@ -430,7 +432,7 @@ export interface ZernioAdminInfo {
   policy?: { included: number; priceInr: number; priceUsd: number };
   totalAccounts?: number;
   zernioCostUsd?: number;
-  clients: { id: string; businessName: string; profileId: string; state: 'ok' | 'unmapped' | 'relink' | 'conflict'; accounts: number; accountNames: string[]; extra: number; allowed: number }[];
+  clients: { id: string; businessName: string; profileId: string; state: 'ok' | 'unmapped' | 'relink' | 'conflict'; accounts: number; accountNames: string[]; extra: number; paid: number; allowed: number }[];
   orphans: { id: string; name: string; externalId: string | null; accounts: number }[];
 }
 

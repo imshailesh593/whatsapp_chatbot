@@ -68,6 +68,8 @@ export const api = {
   testAlert: () => post<{ whatsapp: string; email: string }>('/admin/api/alerts/test', {}),
   zernioStatus: (fresh = false) => request<ZernioStatus>('/admin/api/zernio/status' + (fresh ? '?fresh=1' : '')),
   zernioConnect: (platform: string) => post<{ url?: string; connected?: boolean }>('/admin/api/zernio/connect', { platform }),
+  zernioBuy: (quantity: number) => post<{ url: string }>('/admin/api/zernio/addon', { quantity }),
+  zernioCancelAddon: (id: string) => post<{ ok: true }>('/admin/api/zernio/addon/cancel', { id }),
   zernioDisconnect: (accountId: string) => post<{ ok: true }>('/admin/api/zernio/disconnect', { accountId }),
   metaStatus: () => request<MetaStatus>('/admin/api/meta/status'),
   metaConnect: () => request<{ url: string }>('/admin/api/meta/connect'),

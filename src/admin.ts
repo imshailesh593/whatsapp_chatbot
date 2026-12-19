@@ -19,6 +19,7 @@ import {
 } from './lib/auth';
 import * as zernio from './services/zernio';
 import * as zernioBilling from './services/zernioBilling';
+import * as zernioAddons from './services/zernioAddons';
 import { ZERNIO_PLATFORMS, zernioConfigured, type ZernioPlatform } from './services/zernio';
 import { createWorkspaceWithOwner } from './lib/workspaces';
 import { handleIncomingMessage } from './services/engine';
@@ -669,7 +670,16 @@ export function registerAdmin(app: FastifyInstance, opts: { getQr: (workspaceId:
     }
     const policy = await zernioBilling.getPolicy();
     const unlimited = ws.plan === 'internal';
-    return { configured: true, platforms: ZERNIO_PLATFORMS, accounts, allowed: unlimited ? null : await zernioBilling.allowance(wsId(req)), priceInr: policy.priceInr, priceUsd: policy.priceUsd };
+    return {
+      configured: true,
+      platforms: ZERNIO_PLATFORMS,
+      accounts,
+      allowed: unlimited ? null : await zernioBilling.allowance(wsId(req)),
+      priceInr: policy.priceInr,
+      priceUsd: policy.priceUsd,
+      canBuy: !unlimited && zernioAddons.addonsAvailable() && policy.priceInr > 0,
+      addons: await zernioAddons.listAddons(wsId(req))
+    };
   });
 
   app.post('/admin/api/zernio/connect', { preHandler: manager }, async (req, reply) => {
@@ -714,6 +724,32 @@ export function registerAdmin(app: FastifyInstance, opts: { getQr: (workspaceId:
       return reply.status(502).send({ error: 'Could not disconnect. Please try again.' });
     }
     await audit(req, 'zernio.disconnect', wsId(req), id);
+    return { ok: true };
+  });
+
+  // Buy more accounts: the owner approves a monthly Razorpay payment, and the webhook switches the accounts on
+  app.post('/admin/api/zernio/addon', { preHandler: manager }, async (req, reply) => {
+    const quantity = Number(((req.body ?? {}) as { quantity?: unknown }).quantity);
+    try {
+      const ws = await prisma.workspace.findUniqueOrThrow({ where: { id: wsId(req) } });
+      if (ws.plan === 'internal') return reply.status(400).send({ error: 'Your plan has no account limit.' });
+      if (!accessState(ws).active) return reply.status(402).send({ error: 'Start your plan first, then you can add accounts.' });
+      const r = await zernioAddons.startAddon(ws, quantity);
+      await audit(req, 'zernio.addon.start', ws.id, `${quantity} accounts`);
+      return r;
+    } catch (e) {
+      return reply.status(400).send({ error: (e as Error).message });
+    }
+  });
+
+  app.post('/admin/api/zernio/addon/cancel', { preHandler: manager }, async (req, reply) => {
+    const id = String(((req.body ?? {}) as { id?: string }).id ?? '');
+    try {
+      await zernioAddons.cancelAddon(wsId(req), id);
+    } catch (e) {
+      return reply.status(400).send({ error: (e as Error).message });
+    }
+    await audit(req, 'zernio.addon.cancel', wsId(req), id);
     return { ok: true };
   });
 
@@ -763,6 +799,8 @@ export function registerAdmin(app: FastifyInstance, opts: { getQr: (workspaceId:
     const byExternal = new Map(profiles.filter((p) => p.externalId).map((p) => [p.externalId as string, p]));
     const extras = await zernioBilling.getExtras();
     const policy = await zernioBilling.getPolicy();
+    const paidBy = new Map<string, number>();
+    for (const w of rows) paidBy.set(w.id, await zernioAddons.paidExtras(w.id));
     const clients = rows.map((w) => {
       const stored = w.zernioProfileId ? byId.get(w.zernioProfileId) : undefined;
       const found = byExternal.get(w.id);
@@ -771,7 +809,7 @@ export function registerAdmin(app: FastifyInstance, opts: { getQr: (workspaceId:
       if (stored) state = !stored.externalId || stored.externalId === w.id ? 'ok' : 'conflict';
       else if (found || w.zernioProfileId) state = 'relink';
       const p = stored ?? found;
-      return { id: w.id, businessName: w.businessName, profileId: w.zernioProfileId, state, accounts: p?.accountCount ?? 0, accountNames: p?.accountUsernames ?? [], extra: extras[w.id] ?? 0, allowed: policy.included + (extras[w.id] ?? 0) };
+      return { id: w.id, businessName: w.businessName, profileId: w.zernioProfileId, state, accounts: p?.accountCount ?? 0, accountNames: p?.accountUsernames ?? [], extra: extras[w.id] ?? 0, paid: paidBy.get(w.id) ?? 0, allowed: policy.included + (extras[w.id] ?? 0) + (paidBy.get(w.id) ?? 0) };
     });
     const known = new Set(rows.map((w) => w.id));
     const mapped = new Set(rows.map((w) => w.zernioProfileId).filter(Boolean) as string[]);

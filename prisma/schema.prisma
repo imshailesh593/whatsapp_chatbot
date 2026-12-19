@@ -96,6 +96,7 @@ model Workspace {
   webhooks          Webhook[]
   apiKeys           ApiKey[]
   payments          Payment[]
+  zernioAddons      ZernioAddon[]
   calendar          CalendarConfig?
   appointments      Appointment[]
   commissions       AffiliateCommission[]
@@ -616,4 +617,24 @@ model PricingLead {
   lastSeenAt DateTime @default(now()) @map("last_seen_at")
 
   @@map("saas_pricing_leads")
+}
+
+/// Extra connected social accounts a business pays for: one Razorpay subscription per purchase, quantity = accounts
+model ZernioAddon {
+  id                String    @id @default(uuid())
+  workspaceId       String    @map("workspace_id")
+  workspace         Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  subscriptionId    String    @unique @map("subscription_id")
+  quantity          Int
+  /// Rupees per account per month when it was bought
+  priceInr          Int       @map("price_inr")
+  /// pending (not paid yet), active, past_due, canceled
+  status            String    @default("pending")
+  currentPeriodEnd  DateTime? @map("current_period_end")
+  cancelAtPeriodEnd Boolean   @default(false) @map("cancel_at_period_end")
+  createdAt         DateTime  @default(now()) @map("created_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
+
+  @@index([workspaceId])
+  @@map("saas_zernio_addons")
 }

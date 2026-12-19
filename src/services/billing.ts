@@ -49,7 +49,7 @@ const stripe = <T>(path: string, body: Record<string, string>) =>
     body: form(body)
   });
 
-const razorpay = <T>(path: string, body: unknown) =>
+export const razorpay = <T>(path: string, body: unknown) =>
   call<T>(`https://api.razorpay.com/v1${path}`, {
     method: 'POST',
     headers: {
@@ -296,6 +296,12 @@ export async function handleRazorpayWebhook(raw: string, signature: string | und
   const event = JSON.parse(raw);
   if (eventId && !(await firstTime(`razorpay:${eventId}`))) return { status: 200, body: 'duplicate' };
   if (event.event === 'payment_link.paid') return applyPaymentLink(event);
+  // extra social accounts are their own subscriptions: they change what the business may connect, never its plan
+  if (event.payload?.subscription?.entity?.notes?.kind === 'zernio_addon') {
+    const { handleAddonEvent } = await import('./zernioAddons');
+    await handleAddonEvent(event);
+    return { status: 200, body: 'ok' };
+  }
   const sub = event.payload?.subscription?.entity;
   const pay = event.payload?.payment?.entity;
   const wsId: string | null =
