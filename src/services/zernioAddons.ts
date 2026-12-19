@@ -3,6 +3,8 @@ import { prisma } from '../lib/prisma';
 import { razorpay } from './billing';
 import { getSetting, setSetting } from './settings';
 import { getPolicy } from './zernioBilling';
+import { mailOwner } from './billingMail';
+import * as zernio from './zernio';
 
 /**
  * Extra connected social accounts, paid for automatically through Razorpay.
@@ -106,10 +108,69 @@ export async function handleAddonEvent(event: any): Promise<void> {
     case 'subscription.pending':
     case 'subscription.halted':
       await prisma.zernioAddon.update({ where: { id: row.id }, data: { status: 'past_due' } });
+      void mailOwner(row.workspaceId, 'Action needed: your extra accounts payment did not go through', `We could not collect the monthly payment for your ${row.quantity} extra social account${row.quantity === 1 ? '' : 's'}. They keep working for ${GRACE_DAYS} days. Please check your UPI AutoPay or card, then the payment is retried. If it does not go through, the extra accounts are disconnected.`);
       break;
     case 'subscription.cancelled':
     case 'subscription.completed':
       await prisma.zernioAddon.update({ where: { id: row.id }, data: { ...base, status: 'canceled', currentPeriodEnd: end ?? row.currentPeriodEnd ?? new Date() } });
       break;
   }
+}
+
+// ---------- keeping connected accounts within what is paid for ----------
+const OVER_STORE = 'zernioOverLimit';
+const OVER_GRACE_DAYS = 3;
+
+/**
+ * One pass over every business: warn the owner when they have more accounts connected than they pay for, and after
+ * OVER_GRACE_DAYS in that state disconnect the newest accounts until they are back within the limit.
+ * Returns what it did, for the log and the tests.
+ */
+export async function enforceAccountLimits(now = Date.now()): Promise<{ warned: string[]; disconnected: string[] }> {
+  const out = { warned: [] as string[], disconnected: [] as string[] };
+  if (!zernio.zernioConfigured()) return out;
+  const { allowance } = await import('./zernioBilling');
+  const since = { ...(await getSetting<Record<string, string>>(OVER_STORE, {})) };
+  const rows = await prisma.workspace.findMany({ where: { zernioProfileId: { not: '' }, plan: { not: 'internal' } }, select: { id: true, zernioProfileId: true } });
+  let changed = false;
+  for (const w of rows) {
+    try {
+      const accounts = await zernio.listAccounts(w.zernioProfileId);
+      const allowed = await allowance(w.id);
+      if (accounts.length <= allowed) {
+        if (since[w.id]) { delete since[w.id]; changed = true; }
+        continue;
+      }
+      const first = since[w.id] ? new Date(since[w.id]).getTime() : now;
+      if (!since[w.id]) {
+        since[w.id] = new Date(now).toISOString();
+        changed = true;
+        out.warned.push(w.id);
+        void mailOwner(w.id, 'You have more social accounts connected than your plan covers', `You have ${accounts.length} social accounts connected but your plan covers ${allowed}. Please add accounts under Settings, Social, or disconnect the ones you do not need. If this is not fixed within ${OVER_GRACE_DAYS} days we will disconnect the newest ${accounts.length - allowed}.`);
+        continue;
+      }
+      if (now - first < OVER_GRACE_DAYS * 86_400_000) continue;
+      const extra = [...accounts].sort((a, b) => String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? ''))).slice(0, accounts.length - allowed);
+      for (const a of extra) {
+        await zernio.deleteAccount(a.id);
+        out.disconnected.push(a.id);
+        await prisma.auditLog.create({ data: { actor: 'system', action: 'zernio.over-limit-disconnect', workspaceId: w.id, detail: `${a.platform} ${a.displayName || a.username || a.id}`.slice(0, 300) } }).catch(() => undefined);
+      }
+      void mailOwner(w.id, 'We disconnected some of your social accounts', `Your plan covers ${allowed} connected social accounts and you had ${accounts.length}, so we disconnected the newest ${extra.length}: ${extra.map((a) => a.displayName || a.username || a.platform).join(', ')}. You can add accounts any time under Settings, Social, and connect them again.`);
+      delete since[w.id];
+      changed = true;
+    } catch (e) {
+      console.error('[zernio limits]', w.id, (e as Error).message);
+      if (e instanceof zernio.ZernioError && [401, 403].includes(e.status)) break;
+    }
+  }
+  if (changed) await setSetting(OVER_STORE, since);
+  return out;
+}
+
+export function startAccountLimitChecks(): { stop(): void } {
+  const run = () => enforceAccountLimits().catch((e) => console.error('[zernio limits] pass failed:', e));
+  const first = setTimeout(run, 5 * 60_000);
+  const t = setInterval(run, 6 * 3_600_000);
+  return { stop: () => { clearTimeout(first); clearInterval(t); } };
 }

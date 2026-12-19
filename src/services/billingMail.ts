@@ -44,3 +44,16 @@ export async function sendBillingEmail(workspaceId: string, kind: Kind, info: { 
     console.error('[billing mail] could not send:', (err as Error).message);
   }
 }
+
+/** A plain email to a business's owner (never throws; does nothing until email is set up) */
+export async function mailOwner(workspaceId: string, subject: string, body: string): Promise<void> {
+  try {
+    if (!emailConfigured()) return;
+    const ws = await prisma.workspace.findUnique({ where: { id: workspaceId }, include: { adminUsers: { where: { role: 'owner' }, take: 1 } } });
+    const to = ws?.adminUsers[0]?.email;
+    if (!ws || !to || to.endsWith('.local')) return;
+    await sendEmail([to], subject, `Hello,\n\n${body}\n\n${PRODUCT_NAME}\nQuestions? Just reply to this email.`);
+  } catch (err) {
+    console.error('[owner mail] could not send:', (err as Error).message);
+  }
+}

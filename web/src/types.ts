@@ -429,10 +429,11 @@ export interface ZernioAdminInfo {
   webhookUrl: string;
   webhookSecretSet: boolean;
   webhookRegistered: boolean;
-  policy?: { included: number; priceInr: number; priceUsd: number };
+  policy?: { included: number; priceInr: number; priceUsd: number; usdInr: number };
+  economics?: { revenueInr: number; feeInr: number; costInr: number; profitInr: number };
   totalAccounts?: number;
   zernioCostUsd?: number;
-  clients: { id: string; businessName: string; profileId: string; state: 'ok' | 'unmapped' | 'relink' | 'conflict'; accounts: number; accountNames: string[]; extra: number; paid: number; allowed: number }[];
+  clients: { id: string; businessName: string; profileId: string; state: 'ok' | 'unmapped' | 'relink' | 'conflict'; accounts: number; accountNames: string[]; extra: number; paid: number; revenueInr: number; unpaid: number; allowed: number }[];
   orphans: { id: string; name: string; externalId: string | null; accounts: number }[];
 }
 

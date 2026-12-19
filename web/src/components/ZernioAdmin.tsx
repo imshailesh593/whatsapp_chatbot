@@ -19,12 +19,12 @@ export default function ZernioAdmin() {
   const [busy, setBusy] = useState('');
   const [msg, setMsg] = useState('');
   const [error, setError] = useState('');
-  const [pol, setPol] = useState({ included: '0', priceInr: '499', priceUsd: '7' });
+  const [pol, setPol] = useState({ included: '0', priceInr: '799', priceUsd: '7', usdInr: '88' });
   const [extras, setExtras] = useState<Record<string, string>>({});
 
   const apply = useCallback((x: ZernioAdminInfo) => {
     setD(x);
-    if (x.policy) setPol({ included: String(x.policy.included), priceInr: String(x.policy.priceInr), priceUsd: String(x.policy.priceUsd) });
+    if (x.policy) setPol({ included: String(x.policy.included), priceInr: String(x.policy.priceInr), priceUsd: String(x.policy.priceUsd), usdInr: String(x.policy.usdInr) });
   }, []);
   const load = useCallback(() => { api.zernioAdmin().then(apply).catch((e) => setError((e as Error).message)); }, [apply]);
   useEffect(load, [load]);
@@ -66,10 +66,18 @@ export default function ZernioAdmin() {
               <label>Accounts included for every client<br /><input className={input} type="number" min={0} value={pol.included} onChange={(e) => setPol({ ...pol, included: e.target.value })} /></label>
               <label>Price per extra account, ₹ / month (billed by Razorpay)<br /><input className={input} type="number" min={0} value={pol.priceInr} onChange={(e) => setPol({ ...pol, priceInr: e.target.value })} /></label>
               <label>Same in $ (clients outside India)<br /><input className={input} type="number" min={0} value={pol.priceUsd} onChange={(e) => setPol({ ...pol, priceUsd: e.target.value })} /></label>
-              <button className={btn} disabled={!!busy} onClick={() => act('policy', async () => { apply(await api.zernioPolicy({ included: Number(pol.included), priceInr: Number(pol.priceInr), priceUsd: Number(pol.priceUsd) })); return 'Saved.'; })}>Save</button>
+              <label>₹ per $ (for the cost figures)<br /><input className={input} type="number" min={50} max={200} value={pol.usdInr} onChange={(e) => setPol({ ...pol, usdInr: e.target.value })} /></label>
+              <button className={btn} disabled={!!busy} onClick={() => act('policy', async () => { apply(await api.zernioPolicy({ included: Number(pol.included), priceInr: Number(pol.priceInr), priceUsd: Number(pol.priceUsd), usdInr: Number(pol.usdInr) })); return 'Saved.'; })}>Save</button>
             </div>
           </div>
 
+          {d.economics && (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm">
+              {([['Extra-account income / month', d.economics.revenueInr], ['Razorpay fees', -d.economics.feeInr], ['Zernio bill', -d.economics.costInr], ['Profit / month', d.economics.profitInr]] as const).map(([k, v]) => (
+                <div key={k} className="border border-line rounded-lg p-3"><div className="text-xs text-muted">{k}</div><div className={'font-bold ' + (k === 'Profit / month' ? (v < 0 ? 'text-danger' : 'text-brand-text') : 'text-fg')}>{v < 0 ? '-' : ''}₹{Math.abs(v).toLocaleString('en-IN')}</div></div>
+              ))}
+            </div>
+          )}
           <div>
             <div className="flex items-center justify-between flex-wrap gap-2">
               <h4 className="text-xs font-bold uppercase tracking-wider text-muted">Clients</h4>
@@ -93,7 +101,7 @@ export default function ZernioAdmin() {
                           <button className={btn2} disabled={!!busy} onClick={() => act('extra', async () => { apply(await api.zernioExtra(c.id, Number(extras[c.id]))); setExtras((x) => { const { [c.id]: _, ...rest } = x; return rest; }); return 'Saved.'; })}>Save</button>
                         )}
                       </td>
-                      <td className="pr-3 text-fg2">{c.paid}</td>
+                      <td className="pr-3 text-fg2">{c.paid}{c.unpaid > 0 && <span className="text-warn" title="Connected accounts that are not paid for: they cost you money"> · {c.unpaid} unpaid</span>}</td>
                       <td className="text-right space-x-2 whitespace-nowrap">
                         {c.state !== 'ok' && <button className={btn2} disabled={!!busy} onClick={() => act('map', async () => { const r = await api.zernioMap(c.id); return r.failed.length ? r.failed[0] : 'Mapped.'; })}>{c.state === 'unmapped' ? 'Map' : 'Repair'}</button>}
                         {c.profileId && <button className="text-xs text-muted hover:text-danger" disabled={!!busy} onClick={() => window.confirm(`Forget ${c.businessName}'s profile link? The profile stays at Zernio and is found again by its client id.`) && act('unlink', async () => { await api.zernioUnlink(c.id); return 'Link removed.'; })}>Unlink</button>}

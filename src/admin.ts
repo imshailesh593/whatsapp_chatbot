@@ -800,7 +800,13 @@ export function registerAdmin(app: FastifyInstance, opts: { getQr: (workspaceId:
     const extras = await zernioBilling.getExtras();
     const policy = await zernioBilling.getPolicy();
     const paidBy = new Map<string, number>();
-    for (const w of rows) paidBy.set(w.id, await zernioAddons.paidExtras(w.id));
+    const revenueBy = new Map<string, number>();
+    const now = Date.now();
+    for (const a of await prisma.zernioAddon.findMany({ where: { status: { not: 'pending' } } })) {
+      if (!zernioAddons.covered(a, now)) continue;
+      paidBy.set(a.workspaceId, (paidBy.get(a.workspaceId) ?? 0) + a.quantity);
+      revenueBy.set(a.workspaceId, (revenueBy.get(a.workspaceId) ?? 0) + a.quantity * a.priceInr);
+    }
     const clients = rows.map((w) => {
       const stored = w.zernioProfileId ? byId.get(w.zernioProfileId) : undefined;
       const found = byExternal.get(w.id);
@@ -809,7 +815,7 @@ export function registerAdmin(app: FastifyInstance, opts: { getQr: (workspaceId:
       if (stored) state = !stored.externalId || stored.externalId === w.id ? 'ok' : 'conflict';
       else if (found || w.zernioProfileId) state = 'relink';
       const p = stored ?? found;
-      return { id: w.id, businessName: w.businessName, profileId: w.zernioProfileId, state, accounts: p?.accountCount ?? 0, accountNames: p?.accountUsernames ?? [], extra: extras[w.id] ?? 0, paid: paidBy.get(w.id) ?? 0, allowed: policy.included + (extras[w.id] ?? 0) + (paidBy.get(w.id) ?? 0) };
+      return { id: w.id, businessName: w.businessName, profileId: w.zernioProfileId, state, accounts: p?.accountCount ?? 0, accountNames: p?.accountUsernames ?? [], extra: extras[w.id] ?? 0, paid: paidBy.get(w.id) ?? 0, revenueInr: revenueBy.get(w.id) ?? 0, unpaid: Math.max(0, (p?.accountCount ?? 0) - (paidBy.get(w.id) ?? 0)), allowed: policy.included + (extras[w.id] ?? 0) + (paidBy.get(w.id) ?? 0) };
     });
     const known = new Set(rows.map((w) => w.id));
     const mapped = new Set(rows.map((w) => w.zernioProfileId).filter(Boolean) as string[]);
@@ -817,7 +823,11 @@ export function registerAdmin(app: FastifyInstance, opts: { getQr: (workspaceId:
       .filter((p) => !p.isDefault && !mapped.has(p.id) && !(p.externalId && known.has(p.externalId)))
       .map((p) => ({ id: p.id, name: p.name, externalId: p.externalId ?? null, accounts: p.accountCount ?? 0 }));
     const totalAccounts = profiles.reduce((n, p) => n + (p.accountCount ?? 0), 0);
-    return { ...base, policy, totalAccounts, zernioCostUsd: zernioBilling.zernioCostUsd(totalAccounts), keyOk: true, error: '', webhookRegistered: hooks.some((h) => h.url === webhookUrl && h.isActive !== false), clients, orphans };
+    const revenueInr = [...revenueBy.values()].reduce((n, v) => n + v, 0);
+    const feeInr = Math.round(revenueInr * 0.0236); // Razorpay 2% plus 18% GST on its fee
+    const costInr = Math.round(zernioBilling.zernioCostUsd(totalAccounts) * policy.usdInr);
+    const economics = { revenueInr, feeInr, costInr, profitInr: revenueInr - feeInr - costInr };
+    return { ...base, policy, economics, totalAccounts, zernioCostUsd: zernioBilling.zernioCostUsd(totalAccounts), keyOk: true, error: '', webhookRegistered: hooks.some((h) => h.url === webhookUrl && h.isActive !== false), clients, orphans };
   };
 
   app.get('/admin/api/super/zernio', { preHandler: superOnly }, async (req) => zernioOverview(req));

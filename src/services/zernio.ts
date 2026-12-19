@@ -165,6 +165,7 @@ export interface ZernioAccount {
   isActive?: boolean;
   isEnabled?: boolean;
   needsReconnection?: boolean;
+  createdAt?: string;
 }
 
 export const listAccounts = (profileId: string) => listAll<ZernioAccount>(`/accounts?profileId=${encodeURIComponent(profileId)}`);

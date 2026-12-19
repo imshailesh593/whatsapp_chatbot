@@ -12,9 +12,11 @@ export interface ZernioPolicy {
   /** Price of each account beyond that, per month, in rupees and dollars (whole units) */
   priceInr: number;
   priceUsd: number;
+  /** Rupees per dollar, used only to show what Zernio's dollar bill costs you */
+  usdInr: number;
 }
 
-const DEFAULT_POLICY: ZernioPolicy = { included: 0, priceInr: 499, priceUsd: 7 };
+const DEFAULT_POLICY: ZernioPolicy = { included: 0, priceInr: 499, priceUsd: 7, usdInr: 88 };
 const POLICY = 'zernioPolicy';
 const EXTRA = 'zernioExtraAccounts';
 
@@ -31,7 +33,8 @@ export async function setPolicy(p: Partial<ZernioPolicy>): Promise<ZernioPolicy>
   const next: ZernioPolicy = {
     included: p.included !== undefined ? whole(p.included, 0, 100, 'Included accounts') : cur.included,
     priceInr: p.priceInr !== undefined ? whole(p.priceInr, 0, 100_000, 'The rupee price') : cur.priceInr,
-    priceUsd: p.priceUsd !== undefined ? whole(p.priceUsd, 0, 10_000, 'The dollar price') : cur.priceUsd
+    priceUsd: p.priceUsd !== undefined ? whole(p.priceUsd, 0, 10_000, 'The dollar price') : cur.priceUsd,
+    usdInr: p.usdInr !== undefined ? whole(p.usdInr, 50, 200, 'The exchange rate') : cur.usdInr
   };
   await setSetting(POLICY, next);
   return next;
